@@ -1,0 +1,1199 @@
+import 'package:flutter/material.dart';
+import '../models/audit_axe.dart';
+import '../services/audit_progress_service.dart';
+import '../services/question_service.dart';
+import 'result_screen.dart';
+
+// ── Palette ────────────────────────────────────────────────────────────────────
+const _kPrimary    = Color(0xFF2D7DD2);
+const _kBg         = Color(0xFFF0F5FB);
+const _kTextDark   = Color(0xFF1A2B42);
+const _kTextMedium = Color(0xFF4A6080);
+const _kCardBorder = Color(0xFFD0E3F5);
+
+// Niveau → (label, couleur, valeur)
+const _kLevels = [
+  (label: 'Élémentaire', color: Color(0xFFD95F5F), value: 1),
+  (label: 'Basique',     color: Color(0xFFE67E22), value: 2),
+  (label: 'Avancé',      color: Color(0xFF3DAA6D), value: 3),
+  (label: 'Excellent',   color: Color(0xFF2D7DD2), value: 4),
+];
+
+class AuditQuestionsScreen extends StatefulWidget {
+  final AuditAxe       axe;
+  final String         siteName;
+  final String?        username;
+  /// Référence partagée avec AuditAxesScreen — mutations directement visibles
+  final Map<int, int>  globalAnswers;
+  /// Non-null en mode "continuer un audit" — transmis au backend lors de la sauvegarde.
+  final int?           auditId;
+
+  const AuditQuestionsScreen({
+    super.key,
+    required this.axe,
+    required this.siteName,
+    this.username,
+    required this.globalAnswers,
+    this.auditId,
+  });
+
+  @override
+  State<AuditQuestionsScreen> createState() =>
+      _AuditQuestionsScreenState();
+}
+
+class _AuditQuestionsScreenState extends State<AuditQuestionsScreen> {
+  final _service     = QuestionService();
+  bool _isSubmitting = false;
+  bool _isSaving     = false;
+
+  // ── Métriques pour l'axe courant ──────────────────────────────────────────
+  int get _totalCount    => widget.axe.questions.length;
+
+  int get _answeredCount => widget.axe.questions
+      .where((q) => widget.globalAnswers.containsKey(q.id))
+      .length;
+
+  double get _completionRate =>
+      _totalCount == 0 ? 0.0 : _answeredCount / _totalCount;
+
+  double get _averageScore {
+    final answered = widget.axe.questions
+        .where((q) => widget.globalAnswers.containsKey(q.id))
+        .toList();
+    if (answered.isEmpty) return 0.0;
+    final sum =
+        answered.fold(0, (s, q) => s + widget.globalAnswers[q.id]!);
+    return sum / answered.length;
+  }
+
+  // Toujours autorisé à soumettre dès qu'il y a au moins une réponse
+  bool get _canSubmit =>
+      widget.globalAnswers.isNotEmpty && !_isSubmitting && !_isSaving;
+
+  bool get _canSave =>
+      widget.globalAnswers.isNotEmpty && !_isSubmitting && !_isSaving;
+
+  @override
+  void initState() {
+    super.initState();
+    debugPrint('Axe selected: ${widget.axe.nom}');
+    debugPrint('Questions count: ${widget.axe.questions.length}');
+    debugPrint('User: ${widget.username ?? 'anonymous'}');
+    debugPrint('Site: ${widget.siteName}');
+  }
+
+  // ── Sélection d'un niveau ──────────────────────────────────────────────────
+  // Mutation directe de la Map partagée avec le parent
+  void _selectLevel(int questionId, int level) {
+    setState(() => widget.globalAnswers[questionId] = level);
+    // Persist locally after every answer (fire-and-forget)
+    AuditProgressService.save(
+      username: widget.username ?? '',
+      site:     widget.siteName,
+      answers:  widget.globalAnswers,
+    );
+  }
+
+  // ── Soumission ─────────────────────────────────────────────────────────────
+  Future<void> _submit() async {
+    if (!_canSubmit) return;
+
+    final username = widget.username ?? 'anonymous';
+    debugPrint('Submitting evaluation...');
+    debugPrint('User: $username');
+    debugPrint('Site: ${widget.siteName}');
+    debugPrint('Answers count: ${widget.globalAnswers.length}');
+
+    setState(() => _isSubmitting = true);
+
+    try {
+      // Submit all collected answers and receive the scored result.
+      final result = await _service.submitEvaluation(
+        username: username,
+        site:     widget.siteName,
+        answers:  widget.globalAnswers,
+        auditId:  widget.auditId,
+      );
+
+      // Audit done — wipe the local draft
+      await AuditProgressService.clear();
+
+      if (!mounted) return;
+      // Replace this screen with the result screen so the back button
+      // from ResultScreen returns to AuditAxesScreen, not here.
+      await Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => ResultScreen(result: result)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showError(e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  // ── Sauvegarde partielle ───────────────────────────────────────────────────
+  Future<void> _save() async {
+    if (!_canSave) return;
+
+    final username = widget.username ?? 'anonymous';
+    debugPrint('[AuditQuestionsScreen] _save → auditId=${widget.auditId}');
+    setState(() => _isSaving = true);
+
+    try {
+      await _service.submitEvaluation(
+        username: username,
+        site:     widget.siteName,
+        answers:  widget.globalAnswers,
+        auditId:  widget.auditId,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Row(
+            children: [
+              Icon(Icons.check_circle_rounded,
+                  color: Colors.white, size: 18),
+              SizedBox(width: 8),
+              Text('Audit sauvegardé',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+            ],
+          ),
+          backgroundColor: const Color(0xFF3DAA6D),
+          behavior:        SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Erreur : ${e.toString().replaceFirst("Exception: ", "")}',
+          ),
+          backgroundColor: const Color(0xFFD95F5F),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  void _showError(String message) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.wifi_off_rounded, color: Color(0xFFD95F5F)),
+            SizedBox(width: 8),
+            Text('Erreur d\'envoi',
+                style: TextStyle(color: _kTextDark, fontSize: 17)),
+          ],
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(
+              color: _kTextMedium,
+              fontSize: 14,
+              height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler',
+                style: TextStyle(color: _kTextMedium)),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+                backgroundColor: _kPrimary),
+            onPressed: () {
+              Navigator.pop(context);
+              _submit();
+            },
+            icon: const Icon(Icons.refresh_rounded, size: 16),
+            label: const Text('Réessayer'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final axe = widget.axe;
+
+    return Scaffold(
+      backgroundColor: _kBg,
+      body: SafeArea(
+        child: Column(
+          children: [
+            _buildAppBar(context),
+            _buildProgressBanner(),
+            Expanded(
+              child: ListView.separated(
+                padding:
+                    const EdgeInsets.fromLTRB(16, 12, 16, 110),
+                itemCount: axe.questions.length,
+                separatorBuilder: (_, __) =>
+                    const SizedBox(height: 14),
+                itemBuilder: (context, index) {
+                  final q = axe.questions[index];
+                  return _QuestionCard(
+                    question:      q,
+                    index:         index,
+                    // Lecture depuis globalAnswers partagé
+                    selectedLevel: widget.globalAnswers[q.id],
+                    onLevelSelect: (level) =>
+                        _selectLevel(q.id, level),
+                  );
+                },
+              ),
+            ),
+            _buildSubmitBar(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── AppBar ─────────────────────────────────────────────────────────────────
+
+  Widget _buildAppBar(BuildContext context) {
+    return Container(
+      padding:
+          const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(
+            bottom: BorderSide(color: _kCardBorder)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(8),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          _LightIconButton(
+            icon: Icons.arrow_back_rounded,
+            onTap: () => Navigator.pop(context),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.axe.nom,
+                  style: const TextStyle(
+                    color: _kTextDark,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 2,
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    const Icon(Icons.location_city_rounded,
+                        size: 12,
+                        color: _kTextMedium),
+                    const SizedBox(width: 4),
+                    Text(widget.siteName,
+                        style: const TextStyle(
+                            color: _kPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          // Compteur questions de CET axe
+          Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: _kPrimary.withAlpha(25),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: _kPrimary.withAlpha(80)),
+            ),
+            child: Text(
+              '$_answeredCount / $_totalCount',
+              style: const TextStyle(
+                color: _kPrimary,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Bandeau de progression de l'axe ───────────────────────────────────────
+
+  Widget _buildProgressBanner() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(
+            bottom: BorderSide(color: _kCardBorder)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '$_answeredCount / $_totalCount questions (cet axe)',
+                style: const TextStyle(
+                    color: _kTextMedium,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500),
+              ),
+              Row(
+                children: [
+                  // Score moyen si des réponses existent
+                  if (_answeredCount > 0) ...[
+                    Icon(Icons.star_rounded,
+                        size: 12,
+                        color: const Color(0xFFE67E22).withAlpha(200)),
+                    const SizedBox(width: 3),
+                    Text(
+                      'Moy. ${_averageScore.toStringAsFixed(1)}',
+                      style: const TextStyle(
+                          color: Color(0xFFE67E22),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Text(
+                    '${(_completionRate * 100).round()} %',
+                    style: const TextStyle(
+                        color: _kPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: _completionRate),
+            duration: const Duration(milliseconds: 400),
+            curve: Curves.easeOut,
+            builder: (_, p, __) => Stack(
+              children: [
+                Container(
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE0EEF8),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                FractionallySizedBox(
+                  widthFactor: p.clamp(0.0, 1.0),
+                  child: Container(
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: _kPrimary,
+                      borderRadius: BorderRadius.circular(8),
+                      boxShadow: [
+                        BoxShadow(
+                            color: _kPrimary.withAlpha(80),
+                            blurRadius: 6),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Barre de soumission ────────────────────────────────────────────────────
+
+  Widget _buildSubmitBar() {
+    final remaining    = _totalCount - _answeredCount;
+    final isPartial    = remaining > 0 && _answeredCount > 0;
+    final globalCount  = widget.globalAnswers.length;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(
+            top: BorderSide(color: _kCardBorder)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(8),
+            blurRadius: 4,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Info partielle (non bloquante)
+          if (isPartial)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline_rounded,
+                      size: 13,
+                      color: const Color(0xFFE67E22).withAlpha(200)),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$remaining question${remaining > 1 ? 's' : ''} '
+                    'non répondue${remaining > 1 ? 's' : ''} sur cet axe',
+                    style: const TextStyle(
+                      color: Color(0xFFE67E22),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // ── Bouton Sauvegarder (sauvegarde partielle) ─────────────────────
+          _SaveButton(
+            canSave:   _canSave,
+            isSaving:  _isSaving,
+            onPressed: _save,
+          ),
+          const SizedBox(height: 10),
+          // ── Bouton Soumettre (final) ───────────────────────────────────────
+          _SubmitButton(
+            canSubmit:    _canSubmit,
+            isSubmitting: _isSubmitting,
+            globalCount:  globalCount,
+            onPressed:    _submit,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Bouton de sauvegarde partielle ────────────────────────────────────────────
+
+class _SaveButton extends StatelessWidget {
+  final bool         canSave;
+  final bool         isSaving;
+  final VoidCallback onPressed;
+
+  const _SaveButton({
+    required this.canSave,
+    required this.isSaving,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = canSave && !isSaving;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      height: 46,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: active
+            ? const Color(0xFFEAF4FF)
+            : const Color(0xFFF2F5F8),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: active
+              ? _kPrimary.withAlpha(100)
+              : _kCardBorder,
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: active ? onPressed : null,
+          borderRadius: BorderRadius.circular(14),
+          splashColor: _kPrimary.withAlpha(15),
+          child: Center(
+            child: isSaving
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: _kPrimary.withAlpha(180),
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.save_rounded,
+                        color: active ? _kPrimary : _kTextMedium,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Sauvegarder',
+                        style: TextStyle(
+                          color:      active ? _kPrimary : _kTextMedium,
+                          fontWeight: FontWeight.w700,
+                          fontSize:   13,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Bouton de soumission ───────────────────────────────────────────────────────
+
+class _SubmitButton extends StatelessWidget {
+  final bool         canSubmit;
+  final bool         isSubmitting;
+  final int          globalCount;
+  final VoidCallback onPressed;
+
+  const _SubmitButton({
+    required this.canSubmit,
+    required this.isSubmitting,
+    required this.globalCount,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = canSubmit && !isSubmitting;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      height: 52,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: active ? _kPrimary : const Color(0xFFE0EEF8),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: active
+            ? [
+                BoxShadow(
+                  color: _kPrimary.withAlpha(80),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ]
+            : null,
+        border: active
+            ? null
+            : Border.all(color: _kCardBorder),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          onTap: active ? onPressed : null,
+          borderRadius: BorderRadius.circular(16),
+          splashColor: Colors.white.withAlpha(20),
+          child: Center(
+            child: isSubmitting
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2.5, color: Colors.white),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        active
+                            ? Icons.send_rounded
+                            : Icons.lock_outline_rounded,
+                        color: active
+                            ? Colors.white
+                            : _kTextMedium,
+                        size: 17,
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          active
+                              ? 'Terminer l\'audit (partiel possible)'
+                              : 'Répondre à au moins une question',
+                          style: TextStyle(
+                            color: active ? Colors.white : _kTextMedium,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (active && globalCount > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withAlpha(40),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$globalCount rép.',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Carte de question ──────────────────────────────────────────────────────────
+
+class _QuestionCard extends StatelessWidget {
+  final AuditQuestion            question;
+  final int                      index;
+  final int?                     selectedLevel;
+  final void Function(int level) onLevelSelect;
+
+  const _QuestionCard({
+    required this.question,
+    required this.index,
+    required this.selectedLevel,
+    required this.onLevelSelect,
+  });
+
+  Color _levelColor(int level) {
+    final match = _kLevels.where((l) => l.value == level);
+    return match.isNotEmpty ? match.first.color : _kTextDark;
+  }
+
+  /// Returns the description text for a level at [index] (0 = Élémentaire … 3 = Excellent).
+  static String _levelDescription(AuditQuestion q, int index) {
+    switch (index) {
+      case 0: return q.niveauElementaire;
+      case 1: return q.niveauBasique;
+      case 2: return q.niveauAvance;
+      case 3: return q.niveauExcellent;
+      default: return '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isAnswered = selectedLevel != null;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: isAnswered
+              ? _levelColor(selectedLevel!).withAlpha(80)
+              : _kCardBorder,
+          width: isAnswered ? 1.5 : 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withAlpha(10),
+              blurRadius: 8,
+              offset: const Offset(0, 2)),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── Numéro + texte ───────────────────────────────
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: isAnswered
+                        ? _levelColor(selectedLevel!).withAlpha(30)
+                        : _kPrimary.withAlpha(20),
+                    border: Border.all(
+                      color: isAnswered
+                          ? _levelColor(selectedLevel!).withAlpha(100)
+                          : _kPrimary.withAlpha(60),
+                    ),
+                  ),
+                  child: Center(
+                    child: Text(
+                      '${index + 1}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: isAnswered
+                            ? _levelColor(selectedLevel!)
+                            : _kPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        question.question,
+                        style: const TextStyle(
+                          color: _kTextDark,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                          height: 1.4,
+                        ),
+                      ),
+                      if (question.elementAVerifier.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          crossAxisAlignment:
+                              CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.info_outline_rounded,
+                                size: 12,
+                                color: _kTextMedium),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                question.elementAVerifier,
+                                style: const TextStyle(
+                                  color: _kTextMedium,
+                                  fontSize: 12,
+                                  height: 1.3,
+                                  fontStyle: FontStyle.italic,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (isAnswered)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Icon(Icons.check_circle_rounded,
+                        color: _levelColor(selectedLevel!),
+                        size: 20),
+                  ),
+              ],
+            ),
+
+            const SizedBox(height: 14),
+
+            // ── 4 boutons de niveau ──────────────────────────
+            Row(
+              children: List.generate(_kLevels.length, (i) {
+                final lvl         = _kLevels[i];
+                final isSelected  = selectedLevel == lvl.value;
+                final description = _levelDescription(question, i);
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(left: i == 0 ? 0 : 5),
+                    child: _LevelButton(
+                      label:       lvl.label,
+                      color:       lvl.color,
+                      value:       lvl.value,
+                      isSelected:  isSelected,
+                      description: description,
+                      onTap:       () => onLevelSelect(lvl.value),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Bottom sheet description de niveau ────────────────────────────────────────
+
+/// Affiche une popup modale avec le titre et la description d'un niveau.
+/// Déclenché par le long-press ou le bouton ⓘ sur un niveau.
+void showLevelDescription(
+  BuildContext context, {
+  required String title,
+  required String description,
+  required Color  color,
+}) {
+  showModalBottomSheet<void>(
+    context:            context,
+    isScrollControlled: true,
+    backgroundColor:    Colors.transparent,
+    builder:            (_) => _LevelDescriptionSheet(
+      title:       title,
+      description: description,
+      color:       color,
+    ),
+  );
+}
+
+class _LevelDescriptionSheet extends StatelessWidget {
+  final String title;
+  final String description;
+  final Color  color;
+
+  const _LevelDescriptionSheet({
+    required this.title,
+    required this.description,
+    required this.color,
+  });
+
+  /// Icône par niveau (correspondance sur la couleur)
+  IconData _icon() {
+    if (color == const Color(0xFFD95F5F)) return Icons.looks_one_rounded;
+    if (color == const Color(0xFFE67E22)) return Icons.looks_two_rounded;
+    if (color == const Color(0xFF3DAA6D)) return Icons.looks_3_rounded;
+    return Icons.looks_4_rounded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasDesc = description.isNotEmpty;
+
+    return DraggableScrollableSheet(
+      initialChildSize: hasDesc ? 0.50 : 0.32,
+      minChildSize:     0.25,
+      maxChildSize:     0.88,
+      expand:           false,
+      builder: (_, scrollCtrl) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          boxShadow: [
+            BoxShadow(
+              color:      Color(0x22000000),
+              blurRadius: 24,
+              offset:     Offset(0, -6),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── Drag handle ─────────────────────────────────────────
+            Center(
+              child: Container(
+                margin:     const EdgeInsets.only(top: 12, bottom: 4),
+                width:      40,
+                height:     4,
+                decoration: BoxDecoration(
+                  color:        const Color(0xFFD0E3F5),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+
+            // ── Header ──────────────────────────────────────────────
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+              child: Row(
+                children: [
+                  // Icône du niveau dans un cercle coloré
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color:  color.withAlpha(28),
+                      shape:  BoxShape.circle,
+                      border: Border.all(color: color.withAlpha(60), width: 1.5),
+                    ),
+                    child: Icon(_icon(), color: color, size: 24),
+                  ),
+                  const SizedBox(width: 16),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Niveau',
+                        style: TextStyle(
+                          color:      _kTextMedium.withAlpha(180),
+                          fontSize:   11,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color:        color,
+                          fontSize:     20,
+                          fontWeight:   FontWeight.w800,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  // Bouton fermer
+                  GestureDetector(
+                    onTap: () => Navigator.pop(context),
+                    child: Container(
+                      width:  32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color:        _kBg,
+                        shape:        BoxShape.circle,
+                        border:       Border.all(color: _kCardBorder),
+                      ),
+                      child: const Icon(Icons.close_rounded,
+                          size: 16, color: _kTextMedium),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // ── Séparateur ──────────────────────────────────────────
+            Container(
+              margin: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+              height: 1,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [
+                  color.withAlpha(80),
+                  _kCardBorder,
+                  Colors.transparent,
+                ]),
+              ),
+            ),
+
+            // ── Texte description (scrollable) ───────────────────────
+            Expanded(
+              child: ListView(
+                controller: scrollCtrl,
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
+                children: [
+                  if (hasDesc)
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color:        color.withAlpha(12),
+                        borderRadius: BorderRadius.circular(16),
+                        border:       Border.all(color: color.withAlpha(40)),
+                      ),
+                      child: Text(
+                        description,
+                        style: const TextStyle(
+                          color:      _kTextDark,
+                          fontSize:   14,
+                          height:     1.65,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'Aucune description disponible pour ce niveau.',
+                        style: TextStyle(
+                          color:      _kTextMedium.withAlpha(160),
+                          fontSize:   14,
+                          fontStyle:  FontStyle.italic,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Bouton niveau ──────────────────────────────────────────────────────────────
+
+class _LevelButton extends StatelessWidget {
+  final String  label;
+  final Color   color;
+  final int     value;
+  final bool    isSelected;
+  final String  description;
+  final VoidCallback onTap;
+
+  const _LevelButton({
+    required this.label,
+    required this.color,
+    required this.value,
+    required this.isSelected,
+    required this.description,
+    required this.onTap,
+  });
+
+  bool get _hasDesc => description.isNotEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve:    Curves.easeOut,
+      decoration: BoxDecoration(
+        color: isSelected ? color.withAlpha(50) : _kBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isSelected ? color : _kCardBorder,
+          width: isSelected ? 1.5 : 1,
+        ),
+        boxShadow: isSelected
+            ? [
+                BoxShadow(
+                  color:      color.withAlpha(70),
+                  blurRadius: 8,
+                  offset:     const Offset(0, 3),
+                ),
+              ]
+            : null,
+      ),
+      child: Material(
+        color:        Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: _hasDesc
+              ? () => showLevelDescription(
+                    context,
+                    title:       label,
+                    description: description,
+                    color:       color,
+                  )
+              : null,
+          borderRadius: BorderRadius.circular(12),
+          splashColor:  color.withAlpha(30),
+          child: Stack(
+            children: [
+              // ── Contenu principal ──────────────────────────
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Valeur numérique
+                    Text(
+                      '$value',
+                      style: TextStyle(
+                        color:      isSelected ? color : _kTextMedium,
+                        fontWeight: FontWeight.w800,
+                        fontSize:   16,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    // Label du niveau
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color:      isSelected ? color : _kTextMedium,
+                        fontSize:   10,
+                        fontWeight: isSelected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        height: 1.2,
+                      ),
+                      textAlign: TextAlign.center,
+                      maxLines:  2,
+                      overflow:  TextOverflow.ellipsis,
+                    ),
+                    // Indicateur "long-press pour détails"
+                    if (_hasDesc) ...[
+                      const SizedBox(height: 4),
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size:  10,
+                        color: isSelected
+                            ? color.withAlpha(180)
+                            : _kTextMedium.withAlpha(100),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Bouton icône léger ─────────────────────────────────────────────────────────
+
+class _LightIconButton extends StatelessWidget {
+  final IconData     icon;
+  final VoidCallback onTap;
+  const _LightIconButton({required this.icon, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        color: _kBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _kCardBorder),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Icon(icon, color: _kTextDark, size: 20),
+        ),
+      ),
+    );
+  }
+}
