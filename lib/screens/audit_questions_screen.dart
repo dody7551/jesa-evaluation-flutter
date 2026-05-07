@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../agent/screen_context.dart';
+import '../agent/screen_context_mixin.dart';
 import '../models/audit_axe.dart';
 import '../services/audit_progress_service.dart';
 import '../services/question_service.dart';
@@ -42,7 +44,8 @@ class AuditQuestionsScreen extends StatefulWidget {
       _AuditQuestionsScreenState();
 }
 
-class _AuditQuestionsScreenState extends State<AuditQuestionsScreen> {
+class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
+    with ScreenContextMixin {
   final _service     = QuestionService();
   bool _isSubmitting = false;
   bool _isSaving     = false;
@@ -74,6 +77,45 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen> {
   bool get _canSave =>
       widget.globalAnswers.isNotEmpty && !_isSubmitting && !_isSaving;
 
+  // ── ScreenContextMixin ────────────────────────────────────────────────────
+
+  @override
+  ScreenContext buildScreenContext() => ScreenContext(
+        screenName: 'AuditQuestionsScreen',
+        widgetDescriptors: const [
+          WidgetDescriptor(
+            id:          'axisTitle',
+            description: 'Titre de l\'axe d\'audit en cours (ex: Sécurité, Qualité…)',
+            properties:  ['textColor', 'visible'],
+          ),
+          WidgetDescriptor(
+            id:          'progressBar',
+            description: 'Barre de progression indiquant les questions répondues dans l\'axe',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'questionCard',
+            description: 'Carte affichant une question d\'audit avec ses niveaux de réponse',
+            properties:  ['backgroundColor', 'visible', 'scale'],
+          ),
+          WidgetDescriptor(
+            id:          'levelButtons',
+            description: 'Boutons de sélection du niveau (Élémentaire, Basique, Avancé, Excellent)',
+            properties:  ['backgroundColor', 'visible'],
+          ),
+          WidgetDescriptor(
+            id:          'saveButton',
+            description: 'Bouton "Sauvegarder" pour enregistrer partiellement l\'audit',
+            properties:  ['backgroundColor', 'textColor', 'visible', 'text'],
+          ),
+          WidgetDescriptor(
+            id:          'submitButton',
+            description: 'Bouton "Terminer l\'audit" pour soumettre toutes les réponses',
+            properties:  ['backgroundColor', 'textColor', 'visible', 'text'],
+          ),
+        ],
+      );
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +123,7 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen> {
     debugPrint('Questions count: ${widget.axe.questions.length}');
     debugPrint('User: ${widget.username ?? 'anonymous'}');
     debugPrint('Site: ${widget.siteName}');
+    registerContext(); // initial registration via ScreenContextMixin
   }
 
   // ── Sélection d'un niveau ──────────────────────────────────────────────────

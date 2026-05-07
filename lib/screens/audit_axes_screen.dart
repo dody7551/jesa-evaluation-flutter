@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
+import '../agent/screen_context.dart';
+import '../agent/screen_context_mixin.dart';
 import '../models/audit_axe.dart';
+import '../providers/dynamic_ui_state.dart';
 import '../models/theme_score.dart';
 import '../services/audit_progress_service.dart';
 import '../services/question_service.dart';
@@ -59,7 +62,7 @@ class AuditAxesScreen extends StatefulWidget {
 }
 
 class _AuditAxesScreenState extends State<AuditAxesScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, ScreenContextMixin {
   final _service = QuestionService();
 
   // ── Chargement des axes ────────────────────────────────────────────────────
@@ -92,7 +95,48 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
     }
 
     _loadData();
+    registerContext(); // ScreenContextMixin: initial registration
   }
+
+  // ── ScreenContextMixin ────────────────────────────────────────────────────
+
+  @override
+  ScreenContext buildScreenContext() => const ScreenContext(
+        screenName:   'AuditAxesScreen',
+        activeCharts: ['miniBarChart'],
+        widgetDescriptors: [
+          WidgetDescriptor(
+            id:          'auditAxesTitle',
+            description: 'Titre principal de la page "Axes d\'audit"',
+            properties:  ['textColor', 'visible'],
+          ),
+          WidgetDescriptor(
+            id:          'axesList',
+            description: 'Liste scrollable de tous les axes d\'audit',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'axisCard',
+            description: 'Carte d\'un axe d\'audit individuel (ex: Sécurité, Qualité…)',
+            properties:  ['backgroundColor', 'visible', 'scale'],
+          ),
+          WidgetDescriptor(
+            id:          'globalProgressBar',
+            description: 'Barre de progression globale montrant le % d\'avancement de l\'audit',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'aiReportButton',
+            description: 'Bouton pour générer le rapport IA ou voir les résultats',
+            properties:  ['backgroundColor', 'textColor', 'visible', 'text'],
+          ),
+          WidgetDescriptor(
+            id:          'scoreSummary',
+            description: 'Résumé du score global (nombre de questions répondues)',
+            properties:  ['visible', 'textColor'],
+          ),
+        ],
+      );
 
   /// Charge les axes. En mode "continuer" (auditId != null) toute restauration
   /// automatique est court-circuitée — les réponses sont déjà dans _globalAnswers.
@@ -275,6 +319,68 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
     return sum / answered.length;
   }
 
+  // ── Construit le contexte complet pour le rapport IA ──────────────────────
+
+  static String _statusFromPct(double pct) {
+    if (pct >= 80) return 'EXCELLENT';
+    if (pct >= 50) return 'MOYEN';
+    return 'FAIBLE';
+  }
+
+  /// Builds the complete JSON body expected by POST /api/ai/report
+  /// (AuditReportRequestDTO on the Spring side).
+  Map<String, dynamic> _buildReportContext() {
+    // ── Global score across all answered questions ────────────────────────
+    final allAnswered = _globalAnswers.values.toList();
+    final globalScore = allAnswered.isEmpty
+        ? 0.0
+        : allAnswered.fold<int>(0, (s, v) => s + v) / allAnswered.length;
+    final pct        = double.parse(((globalScore / 4) * 100).toStringAsFixed(2));
+    final status     = _statusFromPct(pct);
+
+    // ── Per-axis breakdown ────────────────────────────────────────────────
+    final axesData = <Map<String, dynamic>>[];
+    for (final axe in _axes) {
+      final axeAnswers = axe.questions
+          .where((q) => _globalAnswers.containsKey(q.id))
+          .map((q) => _globalAnswers[q.id]!)
+          .toList();
+      if (axeAnswers.isEmpty) continue;
+
+      final axeScore = axeAnswers.fold<int>(0, (s, v) => s + v) /
+          axeAnswers.length;
+      final axePct   = double.parse(
+          ((axeScore / 4) * 100).toStringAsFixed(2));
+
+      axesData.add({
+        'axeName':    axe.nom,
+        'score':      double.parse(axeScore.toStringAsFixed(2)),
+        'maxScore':   4.0,
+        'percentage': axePct,
+        'status':     _statusFromPct(axePct),
+      });
+    }
+
+    final context = <String, dynamic>{
+      'username':    widget.username ?? '',
+      'siteName':    widget.siteName,
+      'globalScore': double.parse(globalScore.toStringAsFixed(2)),
+      'maxScore':    4.0,
+      'percentage':  pct,
+      'status':      status,
+      'axes':        axesData,
+    };
+
+    debugPrint('[AuditAxesScreen] _buildReportContext → '
+        'siteName=${context['siteName']}, '
+        'globalScore=${context['globalScore']}, '
+        'percentage=${context['percentage']}%, '
+        'status=${context['status']}, '
+        'axes=${axesData.length}');
+
+    return context;
+  }
+
   // ── Radar par axe (bottom sheet) ──────────────────────────────────────────
 
   /// Opens a modal bottom sheet with the per-axis radar chart fetched from
@@ -452,10 +558,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
               context,
               MaterialPageRoute(
                 builder: (_) => AIReportScreen(
-                  reportContext: {
-                    if (widget.username != null) 'username': widget.username!,
-                    'site': widget.siteName,
-                  },
+                  reportContext: _buildReportContext(),
                 ),
               ),
             ),
@@ -494,15 +597,21 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
 
                   // Titre + sous-titre (prend tout l'espace disponible)
                   Expanded(
-                    child: Column(
+                    child: Builder(builder: (ctx) {
+                      // ── Dynamic binding (target: "auditAxesTitle") ─────────
+                      final dynTitle = DynamicUiScope.of(ctx).getWidgetState('auditAxesTitle');
+                      debugPrint('[DYNAMIC_UI] auditAxesTitle rebuild — props=$dynTitle');
+                      final titleVisible = UiPropertyParser.parseVisibility(dynTitle['visible'], true);
+                      final titleColor   = UiPropertyParser.parseColor(dynTitle['textColor'], _kTextDark);
+                      return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        if (titleVisible) Row(
                           children: [
-                            const Text(
+                            Text(
                               'Axes d\'audit',
                               style: TextStyle(
-                                color:        _kTextDark,
+                                color:        titleColor,
                                 fontSize:     20,
                                 fontWeight:   FontWeight.w800,
                                 letterSpacing: -0.4,
@@ -577,7 +686,8 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
                           ],
                         ),
                       ],
-                    ),
+                    ); // end Column (Builder return)
+                    }),
                   ),
 
                   const SizedBox(width: 8),
@@ -648,6 +758,12 @@ class _GlobalProgressBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (target: "globalProgressBar") ───────────────────────
+    final dyn     = DynamicUiScope.of(context).getWidgetState('globalProgressBar');
+    debugPrint('[DYNAMIC_UI] globalProgressBar rebuild — props=$dyn');
+    final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    if (!visible) return const SizedBox.shrink();
+
     final pctRounded = (globalPct * 100).round();
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -784,6 +900,13 @@ class _AxeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (target: "axisCard") ───────────────────────────────
+    final dyn      = DynamicUiScope.of(context).getWidgetState('axisCard');
+    debugPrint('[DYNAMIC_UI] axisCard rebuild — props=$dyn');
+    final visible  = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final cardScale = (dyn['scale'] as num?)?.toDouble() ?? 1.0;
+    if (!visible) return const SizedBox.shrink();
+
     final remaining  = totalCount - answeredCount;
     final pctAxis    = totalCount == 0
         ? 0
@@ -791,12 +914,17 @@ class _AxeCard extends StatelessWidget {
     final progress   = totalCount == 0 ? 0.0 : answeredCount / totalCount;
     final isCompleted = status == _AxeStatus.completed;
 
-    return AnimatedContainer(
+    final defaultBg = isCompleted
+        ? const Color(0xFF43A047).withAlpha(14)
+        : Colors.white;
+    final dynBg = UiPropertyParser.parseColor(dyn['backgroundColor'], defaultBg);
+
+    return Transform.scale(
+      scale: cardScale,
+      child: AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       decoration: BoxDecoration(
-        color: isCompleted
-            ? const Color(0xFF43A047).withAlpha(14)
-            : Colors.white,
+        color: dynBg,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: isCompleted
@@ -991,7 +1119,7 @@ class _AxeCard extends StatelessWidget {
           ),
         ),
       ),
-    );
+    )); // closes Transform.scale + _AxeCard build
   }
 }
 
@@ -1139,21 +1267,36 @@ class _AIReportButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (target: "aiReportButton") ─────────────────────────
+    final dyn      = DynamicUiScope.of(context).getWidgetState('aiReportButton');
+    debugPrint('[DYNAMIC_UI] aiReportButton rebuild — props=$dyn');
+    final visible  = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final dynBg    = UiPropertyParser.parseColor(
+        dyn['backgroundColor'], enabled ? _kPrimary : const Color(0xFFE0EEF8));
+    final dynText  = UiPropertyParser.parseText(
+        dyn['text'],
+        enabled ? '🤖  Générer rapport IA' : '🤖  Répondez d\'abord aux questions');
+    final dynColor = UiPropertyParser.parseColor(
+        dyn['textColor'], enabled ? Colors.white : _kTextMedium);
+
+    if (!visible) return const SizedBox.shrink();
+
     return AnimatedOpacity(
       opacity:  enabled ? 1.0 : 0.45,
       duration: const Duration(milliseconds: 250),
       child: GestureDetector(
         onTap: enabled ? onTap : null,
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
           width:   double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 15),
           decoration: BoxDecoration(
-            color: enabled ? _kPrimary : const Color(0xFFE0EEF8),
+            color: dynBg,
             borderRadius: BorderRadius.circular(16),
             boxShadow: enabled
                 ? [
                     BoxShadow(
-                      color:      _kPrimary.withAlpha(90),
+                      color:      dynBg.withAlpha(90),
                       blurRadius: 18,
                       offset:     const Offset(0, 5),
                     ),
@@ -1163,17 +1306,14 @@ class _AIReportButton extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.psychology_rounded,
-                  color: enabled ? Colors.white : _kTextMedium, size: 20),
+              Icon(Icons.psychology_rounded, color: dynColor, size: 20),
               const SizedBox(width: 10),
               Text(
-                enabled
-                    ? '🤖  Générer rapport IA'
-                    : '🤖  Répondez d\'abord aux questions',
+                dynText,
                 style: TextStyle(
-                  color:      enabled ? Colors.white : _kTextMedium,
-                  fontSize:   15,
-                  fontWeight: FontWeight.w700,
+                  color:         dynColor,
+                  fontSize:      15,
+                  fontWeight:    FontWeight.w700,
                   letterSpacing: 0.2,
                 ),
               ),

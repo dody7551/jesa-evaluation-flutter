@@ -1,5 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import '../agent/screen_context.dart';
+import '../agent/screen_context_mixin.dart';
 import '../models/ai_report.dart';
+import '../providers/agent_state.dart';
+import '../providers/dynamic_ui_state.dart';
 import '../services/question_service.dart';
 
 // ── Palette ───────────────────────────────────────────────────────────────────
@@ -95,7 +101,7 @@ class AIReportScreen extends StatefulWidget {
 }
 
 class _AIReportScreenState extends State<AIReportScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, ScreenContextMixin {
   // ── State ─────────────────────────────────────────────────────────────────
 
   AiReport? _report;
@@ -104,6 +110,47 @@ class _AIReportScreenState extends State<AIReportScreen>
 
   late final AnimationController _pulseCtrl;
 
+  // ── ScreenContextMixin ────────────────────────────────────────────────────
+
+  @override
+  ScreenContext buildScreenContext() => const ScreenContext(
+        screenName:   'AIReportScreen',
+        activeCharts: ['radarChart'],
+        widgetDescriptors: [
+          WidgetDescriptor(
+            id:          'generateReportButton',
+            description: 'Bouton principal "Générer le rapport IA" en bas de l\'écran',
+            properties:  ['backgroundColor', 'textColor', 'borderRadius', 'visible', 'text'],
+          ),
+          WidgetDescriptor(
+            id:          'radarChart',
+            description: 'Graphique interactif (radar/barres/courbe/camembert) — '
+                'utilise CHANGE_CHART pour changer le type, UPDATE_WIDGET pour les propriétés visuelles',
+            properties:  ['visible', 'scale', 'backgroundColor', 'borderRadius'],
+          ),
+          WidgetDescriptor(
+            id:          'aiSummaryCard',
+            description: 'Carte résumé généré par l\'IA',
+            properties:  ['visible', 'backgroundColor'],
+          ),
+          WidgetDescriptor(
+            id:          'strengthsSection',
+            description: 'Section "Points forts" du rapport IA',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'weaknessesSection',
+            description: 'Section "Points faibles" du rapport IA',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'recommendationsSection',
+            description: 'Section "Recommandations" du rapport IA',
+            properties:  ['visible'],
+          ),
+        ],
+      );
+
   @override
   void initState() {
     super.initState();
@@ -111,12 +158,13 @@ class _AIReportScreenState extends State<AIReportScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat(reverse: true);
+    registerContext(); // ScreenContextMixin: initial registration
   }
 
   @override
   void dispose() {
     _pulseCtrl.dispose();
-    super.dispose();
+    super.dispose(); // ScreenContextMixin.dispose handles unsubscribe + clearIfOwner
   }
 
   // ── Actions ───────────────────────────────────────────────────────────────
@@ -153,26 +201,35 @@ class _AIReportScreenState extends State<AIReportScreen>
     return Scaffold(
       backgroundColor: _kBg,
       body: SafeArea(
-      child: Column(
-            children: [
-              _buildAppBar(),
-              Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                  child: Column(
-                    children: [
-                      _buildHeroHeader(),
-                      const SizedBox(height: 24),
-                      _buildGenerateButton(),
-                      const SizedBox(height: 20),
-                      _buildBody(),
-                    ],
-                  ),
+        child: Column(
+          children: [
+            _buildAppBar(),
+            Expanded(
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                child: Column(
+                  children: [
+                    _buildHeroHeader(),
+                    const SizedBox(height: 24),
+                    // Dynamic generate button — reads from global DynamicUiScope
+                    _DynamicGenerateButton(
+                      loading: _loading,
+                      onTap:   _generate,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Agent-driven chart section
+                    _AgentChartSection(reportContext: widget.reportContext),
+                    const SizedBox(height: 8),
+
+                    _buildBody(),
+                  ],
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -296,70 +353,6 @@ class _AIReportScreenState extends State<AIReportScreen>
     );
   }
 
-  // ── Generate button ───────────────────────────────────────────────────────
-
-  Widget _buildGenerateButton() {
-    return GestureDetector(
-      onTap: _loading ? null : _generate,
-      child: AnimatedOpacity(
-        opacity: _loading ? 0.65 : 1.0,
-        duration: const Duration(milliseconds: 200),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          decoration: BoxDecoration(
-            color: _loading ? const Color(0xFFE0EEF8) : _kPrimary,
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: _loading
-                ? []
-                : [
-                    BoxShadow(
-                      color:      _kPrimary.withAlpha(80),
-                      blurRadius: 20,
-                      offset:     const Offset(0, 6),
-                    ),
-                  ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (_loading) ...[
-                SizedBox(
-                  width: 18, height: 18,
-                  child: CircularProgressIndicator(
-                    color:       _kPrimary,
-                    strokeWidth: 2.5,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Text(
-                  'Génération en cours…',
-                  style: TextStyle(
-                    color:      _kTextMedium,
-                    fontSize:   15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ] else ...[
-                const Icon(Icons.auto_awesome_rounded,
-                    color: Colors.white, size: 18),
-                const SizedBox(width: 10),
-                const Text(
-                  'Générer le rapport IA',
-                  style: TextStyle(
-                    color:        Colors.white,
-                    fontSize:     15,
-                    fontWeight:   FontWeight.w700,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   // ── Dynamic body ──────────────────────────────────────────────────────────
 
@@ -898,6 +891,123 @@ class _ErrorCard extends StatelessWidget {
   }
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// _DynamicGenerateButton
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// The "Générer le rapport IA" button whose appearance is controlled at runtime
+/// by the [DynamicUiState] engine via the widget key `"generateReportButton"`.
+///
+/// Supported dynamic properties:
+/// | Property        | Default              |
+/// |-----------------|----------------------|
+/// | backgroundColor | _kPrimary            |
+/// | textColor       | Colors.white         |
+/// | borderRadius    | 16.0                 |
+/// | visible         | true                 |
+/// | text            | "Générer le rapport IA" |
+///
+/// When [loading] is true the button shows a spinner regardless of properties.
+class _DynamicGenerateButton extends StatelessWidget {
+  static const _widgetId     = 'generateReportButton';
+  static const _defaultLabel = 'Générer le rapport IA';
+  static const _defaultBg    = _kPrimary;
+  static const _defaultRadius = 16.0;
+
+  final bool        loading;
+  final VoidCallback onTap;
+
+  const _DynamicGenerateButton({
+    required this.loading,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    // Reactive read — rebuilds when DynamicUiState notifies.
+    final props   = DynamicUiScope.of(context).getWidgetState(_widgetId);
+
+    debugPrint('[DYNAMIC_UI] $_widgetId rebuild — props=$props');
+
+    final bg      = UiPropertyParser.parseColor(
+        props['backgroundColor'], _defaultBg);
+    final tc      = UiPropertyParser.parseColor(
+        props['textColor'],       Colors.white);
+    final radius  = UiPropertyParser.parseRadius(
+        props['borderRadius'],    _defaultRadius);
+    final visible = UiPropertyParser.parseVisibility(
+        props['visible'],         true);
+    final label   = UiPropertyParser.parseText(
+        props['text'],            _defaultLabel);
+
+    if (!visible) return const SizedBox.shrink();
+
+    return GestureDetector(
+      onTap: loading ? null : onTap,
+      child: AnimatedOpacity(
+        opacity:  loading ? 0.65 : 1.0,
+        duration: const Duration(milliseconds: 200),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
+          curve:    Curves.easeOut,
+          width:    double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          decoration: BoxDecoration(
+            color:        loading ? const Color(0xFFE0EEF8) : bg,
+            borderRadius: BorderRadius.circular(radius),
+            boxShadow: loading
+                ? const []
+                : [
+                    BoxShadow(
+                      color:      bg.withAlpha(80),
+                      blurRadius: 20,
+                      offset:     const Offset(0, 6),
+                    ),
+                  ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (loading) ...[
+                SizedBox(
+                  width: 18, height: 18,
+                  child: CircularProgressIndicator(
+                    color:       _defaultBg,
+                    strokeWidth: 2.5,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Text(
+                  'Génération en cours…',
+                  style: TextStyle(
+                    color:      _kTextMedium,
+                    fontSize:   15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ] else ...[
+                Icon(Icons.auto_awesome_rounded, color: tc, size: 18),
+                const SizedBox(width: 10),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color:        tc,
+                    fontSize:     15,
+                    fontWeight:   FontWeight.w700,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+
 class _GlassCard extends StatelessWidget {
   final Widget child;
 
@@ -921,6 +1031,767 @@ class _GlassCard extends StatelessWidget {
         ],
       ),
       child: child,
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// _AgentChartSection
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// Reactive section that shows/hides a chart based on [AgentState].
+///
+/// Rebuilds automatically when [AgentScope] notifies (e.g. after a
+/// CHANGE_CHART action). Pass [reportContext] so the chart can read axes data.
+class _AgentChartSection extends StatelessWidget {
+  final Map<String, dynamic> reportContext;
+
+  const _AgentChartSection({required this.reportContext});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AgentScope.of(context);     // chart type / color (CHANGE_CHART)
+    final dyn   = DynamicUiScope.of(context)  // generic props (UPDATE_WIDGET)
+        .getWidgetState('radarChart');
+
+    debugPrint('[DYNAMIC_UI] radarChart rebuild — props=$dyn');
+
+    // Dynamic properties (fallback to defaults)
+    final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final scale   = (dyn['scale']   as num?)?.toDouble() ?? 1.0;
+    final bgColor = UiPropertyParser.parseColor(
+        dyn['backgroundColor'], Colors.white);
+    final radius  = UiPropertyParser.parseRadius(dyn['borderRadius'], 20.0);
+
+    if (!visible || !state.hasChart) return const SizedBox.shrink();
+
+    return Transform.scale(
+      scale: scale,
+      alignment: Alignment.topCenter,
+      child: AnimatedSize(
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOut,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        curve:    Curves.easeOut,
+        margin: const EdgeInsets.only(bottom: 4),
+        decoration: BoxDecoration(
+          color:        bgColor,
+          borderRadius: BorderRadius.circular(radius),
+          border:       Border.all(color: _kCardBorder),
+          boxShadow: [
+            BoxShadow(
+              color:      Colors.black.withAlpha(10),
+              blurRadius: 8,
+              offset:     const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Accent bar (uses agent color)
+            Container(
+              height: 4,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [
+                  state.chartColor.withAlpha(140),
+                  state.chartColor,
+                ]),
+                borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(20)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Title row
+                  Row(
+                    children: [
+                      Container(
+                        width: 28, height: 28,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: state.chartColor.withAlpha(20),
+                          border: Border.all(
+                              color: state.chartColor.withAlpha(60)),
+                        ),
+                        child: Icon(
+                          _chartIcon(state.chartType),
+                          size:  13,
+                          color: state.chartColor,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Visualisation — ${state.chartType.label}',
+                        style: const TextStyle(
+                          color:      _kTextDark,
+                          fontSize:   13,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      const Spacer(),
+                      // "Agent" badge
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: state.chartColor.withAlpha(18),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                              color: state.chartColor.withAlpha(60)),
+                        ),
+                        child: Text(
+                          'Agent IA',
+                          style: TextStyle(
+                            color:      state.chartColor,
+                            fontSize:   9,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+
+                  // Chart
+                  _buildChart(state),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      ), // AnimatedSize
+    ); // Transform.scale
+  }
+
+  Widget _buildChart(AgentState state) {
+    debugPrint('[DYNAMIC_CHART] rendering mainChart as ${state.chartType.name}');
+    switch (state.chartType) {
+      case ChartType.radar:
+        return _AgentRadarChart(
+          reportContext: reportContext,
+          color:         state.chartColor,
+        );
+      case ChartType.bar:
+        return _AgentBarChart(
+          reportContext: reportContext,
+          color:         state.chartColor,
+        );
+      case ChartType.line:
+        return _AgentLineChart(
+          reportContext: reportContext,
+          color:         state.chartColor,
+        );
+      case ChartType.pie:
+        return _AgentPieChart(
+          reportContext: reportContext,
+          color:         state.chartColor,
+        );
+      case ChartType.none:
+        return const SizedBox.shrink();
+    }
+  }
+
+  IconData _chartIcon(ChartType type) => switch (type) {
+    ChartType.radar => Icons.radar_rounded,
+    ChartType.bar   => Icons.bar_chart_rounded,
+    ChartType.line  => Icons.show_chart_rounded,
+    ChartType.pie   => Icons.pie_chart_rounded,
+    ChartType.none  => Icons.insert_chart_outlined_rounded,
+  };
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Chart implementations
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// Extracts axes list from [reportContext].
+/// Each entry has at minimum {'axeName': String, 'percentage': double}.
+List<Map<String, dynamic>> _axesFromContext(Map<String, dynamic> ctx) {
+  final raw = ctx['axes'];
+  if (raw is! List) return [];
+  return raw
+      .whereType<Map<String, dynamic>>()
+      .where((a) => (a['axeName'] as String?)?.isNotEmpty == true)
+      .toList();
+}
+
+// ── Radar chart ───────────────────────────────────────────────────────────────
+
+class _AgentRadarChart extends StatelessWidget {
+  final Map<String, dynamic> reportContext;
+  final Color color;
+
+  const _AgentRadarChart({
+    required this.reportContext,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final axes = _axesFromContext(reportContext);
+
+    if (axes.length < 3) {
+      return _ChartPlaceholder(
+        color:   color,
+        label:   'Radar',
+        message: axes.isEmpty
+            ? 'Aucune donnée d\'axe disponible'
+            : 'Au moins 3 axes requis (${axes.length} disponible${axes.length > 1 ? "s" : ""})',
+      );
+    }
+
+    final values = axes
+        .map((a) => ((a['percentage'] as num?)?.toDouble() ?? 0.0) / 100.0)
+        .toList();
+    final labels = axes
+        .map((a) => (a['axeName'] as String?) ?? '')
+        .toList();
+
+    return SizedBox(
+      height: 240,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 700),
+        curve: Curves.easeOut,
+        builder: (_, t, __) => CustomPaint(
+          painter: _RadarPainter(
+            values: values.map((v) => v * t).toList(),
+            labels: labels,
+            color:  color,
+          ),
+          size: const Size(double.infinity, 240),
+        ),
+      ),
+    );
+  }
+}
+
+class _RadarPainter extends CustomPainter {
+  final List<double> values;  // 0.0 – 1.0
+  final List<String> labels;
+  final Color        color;
+
+  const _RadarPainter({
+    required this.values,
+    required this.labels,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+
+    final cx     = size.width  / 2;
+    final cy     = size.height / 2;
+    final radius = math.min(cx, cy) * 0.65;
+    final n      = values.length;
+    final step   = 2 * math.pi / n;
+    const rings  = 4;
+
+    final gridPaint = Paint()
+      ..color       = const Color(0xFFD0E3F5)
+      ..style       = PaintingStyle.stroke
+      ..strokeWidth = 1;
+
+    final fillPaint = Paint()
+      ..color = color.withAlpha(40)
+      ..style = PaintingStyle.fill;
+
+    final strokePaint = Paint()
+      ..color       = color
+      ..style       = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..strokeCap   = StrokeCap.round;
+
+    final dotPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    // ── Grid rings ─────────────────────────────────────────────────────────
+    for (int r = 1; r <= rings; r++) {
+      final rr = radius * r / rings;
+      final path = Path();
+    for (int i = 0; i < n; i++) {
+      final angle = -math.pi / 2 + i * step;
+      final x     = cx + rr * math.cos(angle);
+      final y     = cy + rr * math.sin(angle);
+      if (i == 0) { path.moveTo(x, y); } else { path.lineTo(x, y); }
+    }
+    path.close();
+      canvas.drawPath(path, gridPaint);
+    }
+
+    // ── Axis lines ─────────────────────────────────────────────────────────
+    for (int i = 0; i < n; i++) {
+      final angle = -math.pi / 2 + i * step;
+      canvas.drawLine(
+        Offset(cx, cy),
+        Offset(cx + radius * math.cos(angle), cy + radius * math.sin(angle)),
+        gridPaint,
+      );
+    }
+
+    // ── Data polygon ───────────────────────────────────────────────────────
+    final dataPath = Path();
+    for (int i = 0; i < n; i++) {
+      final angle = -math.pi / 2 + i * step;
+      final v     = values[i].clamp(0.0, 1.0);
+      final x     = cx + radius * v * math.cos(angle);
+      final y     = cy + radius * v * math.sin(angle);
+      if (i == 0) { dataPath.moveTo(x, y); } else { dataPath.lineTo(x, y); }
+    }
+    dataPath.close();
+    canvas.drawPath(dataPath, fillPaint);
+    canvas.drawPath(dataPath, strokePaint);
+
+    // ── Dots ───────────────────────────────────────────────────────────────
+    for (int i = 0; i < n; i++) {
+      final angle = -math.pi / 2 + i * step;
+      final v     = values[i].clamp(0.0, 1.0);
+      canvas.drawCircle(
+        Offset(cx + radius * v * math.cos(angle),
+               cy + radius * v * math.sin(angle)),
+        4,
+        dotPaint,
+      );
+    }
+
+    // ── Labels ─────────────────────────────────────────────────────────────
+    final tp = TextPainter(textDirection: TextDirection.ltr);
+    for (int i = 0; i < n; i++) {
+      final angle    = -math.pi / 2 + i * step;
+      final lx       = cx + (radius + 22) * math.cos(angle);
+      final ly       = cy + (radius + 22) * math.sin(angle);
+      final rawLabel = labels[i];
+      final label    = rawLabel.length > 12
+          ? '${rawLabel.substring(0, 11)}…'
+          : rawLabel;
+
+      tp.text = TextSpan(
+        text:  label,
+        style: TextStyle(
+          color:      color.withAlpha(200),
+          fontSize:   9,
+          fontWeight: FontWeight.w700,
+        ),
+      );
+      tp.layout(maxWidth: 80);
+      tp.paint(
+        canvas,
+        Offset(lx - tp.width / 2, ly - tp.height / 2),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RadarPainter o) =>
+      o.values != values || o.color != color;
+}
+
+// ── Bar chart ─────────────────────────────────────────────────────────────────
+
+class _AgentBarChart extends StatelessWidget {
+  final Map<String, dynamic> reportContext;
+  final Color                color;
+
+  const _AgentBarChart({
+    required this.reportContext,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final axes = _axesFromContext(reportContext);
+    if (axes.isEmpty) {
+      return _ChartPlaceholder(
+        color: color, label: 'Barres',
+        message: 'Aucune donnée d\'axe disponible',
+      );
+    }
+
+    return Column(
+      children: axes.map((axe) {
+        final name  = (axe['axeName']    as String?) ?? '';
+        final pct   = ((axe['percentage'] as num?)?.toDouble() ?? 0.0)
+            .clamp(0.0, 100.0);
+        final val   = pct / 100;
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      style: const TextStyle(
+                        color:    _kTextDark,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    '${pct.round()}%',
+                    style: TextStyle(
+                      color:      color,
+                      fontSize:   11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: val),
+                  duration: const Duration(milliseconds: 600),
+                  curve: Curves.easeOut,
+                  builder: (_, v, __) => LinearProgressIndicator(
+                    value:           v,
+                    minHeight:       9,
+                    backgroundColor: const Color(0xFFE0EEF8),
+                    valueColor:      AlwaysStoppedAnimation<Color>(color),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+// ── Line chart (sparkline) ────────────────────────────────────────────────────
+
+class _AgentLineChart extends StatelessWidget {
+  final Map<String, dynamic> reportContext;
+  final Color                color;
+
+  const _AgentLineChart({
+    required this.reportContext,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final axes = _axesFromContext(reportContext);
+    if (axes.isEmpty) {
+      return _ChartPlaceholder(
+        color: color, label: 'Courbe',
+        message: 'Aucune donnée d\'axe disponible',
+      );
+    }
+
+    final values = axes
+        .map((a) => ((a['percentage'] as num?)?.toDouble() ?? 0.0) / 100.0)
+        .toList();
+
+    return SizedBox(
+      height: 140,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 700),
+        curve: Curves.easeOut,
+        builder: (_, t, __) => CustomPaint(
+          painter: _SparklinePainter(
+              values: values.map((v) => v * t).toList(), color: color),
+          size: const Size(double.infinity, 140),
+        ),
+      ),
+    );
+  }
+}
+
+class _SparklinePainter extends CustomPainter {
+  final List<double> values;
+  final Color        color;
+
+  const _SparklinePainter({required this.values, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+    final n = values.length;
+
+    final fillPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end:   Alignment.bottomCenter,
+        colors: [color.withAlpha(60), color.withAlpha(0)],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..style = PaintingStyle.fill;
+
+    final linePaint = Paint()
+      ..color       = color
+      ..style       = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap   = StrokeCap.round;
+
+    final dotPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    Offset pointAt(int i) {
+      final x = n == 1 ? size.width / 2 : i * size.width / (n - 1);
+      final y = size.height - values[i].clamp(0.0, 1.0) * size.height * 0.85;
+      return Offset(x, y);
+    }
+
+    // Fill area
+    final fill = Path();
+    fill.moveTo(0, size.height);
+    for (int i = 0; i < n; i++) {
+      final p = pointAt(i);
+      fill.lineTo(p.dx, p.dy);
+    }
+    fill.lineTo(size.width, size.height);
+    fill.close();
+    canvas.drawPath(fill, fillPaint);
+
+    // Line
+    final line = Path();
+    for (int i = 0; i < n; i++) {
+      final p = pointAt(i);
+      if (i == 0) {
+        line.moveTo(p.dx, p.dy);
+      } else {
+        line.lineTo(p.dx, p.dy);
+      }
+    }
+    canvas.drawPath(line, linePaint);
+
+    // Dots
+    for (int i = 0; i < n; i++) {
+      canvas.drawCircle(pointAt(i), 4, dotPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SparklinePainter o) =>
+      o.values != values || o.color != color;
+}
+
+// ── Pie / donut chart ─────────────────────────────────────────────────────────
+
+class _AgentPieChart extends StatelessWidget {
+  final Map<String, dynamic> reportContext;
+  final Color                color;
+
+  const _AgentPieChart({
+    required this.reportContext,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final axes = _axesFromContext(reportContext);
+    if (axes.isEmpty) {
+      return _ChartPlaceholder(
+        color:   color,
+        label:   'Camembert',
+        message: 'Aucune donnée d\'axe disponible',
+      );
+    }
+
+    // Palette: cycle hues from the agent color, lightening for each slice
+    final n      = axes.length;
+    final values = axes
+        .map((a) => ((a['percentage'] as num?)?.toDouble() ?? 0.0)
+            .clamp(0.0, 100.0))
+        .toList();
+    final labels = axes
+        .map((a) => (a['axeName'] as String?) ?? '')
+        .toList();
+
+    // Build a slice-color palette derived from the agent color
+    final sliceColors = List<Color>.generate(n, (i) {
+      final hslBase = HSLColor.fromColor(color);
+      final hue     = (hslBase.hue + i * (360 / n)) % 360;
+      return HSLColor.fromAHSL(1.0, hue, hslBase.saturation.clamp(0.4, 0.9),
+          hslBase.lightness.clamp(0.35, 0.65)).toColor();
+    });
+
+    return Column(
+      children: [
+        // Donut canvas
+        SizedBox(
+          height: 200,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: const Duration(milliseconds: 750),
+            curve: Curves.easeOut,
+            builder: (_, t, __) => CustomPaint(
+              painter: _PiePainter(
+                values: values,
+                colors: sliceColors,
+                progress: t,
+              ),
+              size: const Size(double.infinity, 200),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Legend
+        Wrap(
+          spacing: 12,
+          runSpacing: 6,
+          alignment: WrapAlignment.center,
+          children: List.generate(n, (i) {
+            final pct = values[i];
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 10, height: 10,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: sliceColors[i],
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '${labels[i]}  ${pct.round()}%',
+                  style: const TextStyle(
+                    color:    _kTextDark,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            );
+          }),
+        ),
+      ],
+    );
+  }
+}
+
+class _PiePainter extends CustomPainter {
+  final List<double> values;
+  final List<Color>  colors;
+  final double       progress; // 0→1 for entrance animation
+
+  const _PiePainter({
+    required this.values,
+    required this.colors,
+    required this.progress,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+
+    final total  = values.fold<double>(0, (s, v) => s + v);
+    if (total == 0) return;
+
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (size.shortestSide / 2) * 0.85;
+    final rect   = Rect.fromCircle(center: center, radius: radius);
+    const gap    = 0.018; // radians between slices
+
+    double startAngle = -3.14159 / 2; // start at top
+
+    for (int i = 0; i < values.length; i++) {
+      final sweep = (values[i] / total) * 2 * 3.14159 * progress - gap;
+      if (sweep <= 0) {
+        startAngle += (values[i] / total) * 2 * 3.14159 * progress;
+        continue;
+      }
+
+      // Outer slice
+      canvas.drawArc(
+        rect, startAngle + gap / 2, sweep, true,
+        Paint()..color = colors[i % colors.length]..style = PaintingStyle.fill,
+      );
+
+      // Donut hole (white circle in center)
+      canvas.drawCircle(
+        center, radius * 0.48,
+        Paint()..color = Colors.white..style = PaintingStyle.fill,
+      );
+
+      startAngle += sweep + gap;
+    }
+
+    // Center text — score moyen
+    final avg   = total / values.length;
+    final tp    = TextPainter(
+      text: TextSpan(
+        text: '${avg.round()}%',
+        style: TextStyle(
+          color:      colors.first,
+          fontSize:   22,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
+  }
+
+  @override
+  bool shouldRepaint(_PiePainter o) =>
+      o.progress != progress || o.values != values || o.colors != colors;
+}
+
+// ── Placeholder when data is insufficient ─────────────────────────────────────
+
+class _ChartPlaceholder extends StatelessWidget {
+  final Color  color;
+  final String label;
+  final String message;
+
+  const _ChartPlaceholder({
+    required this.color,
+    required this.label,
+    required this.message,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 80,
+      decoration: BoxDecoration(
+        color:        color.withAlpha(10),
+        borderRadius: BorderRadius.circular(12),
+        border:       Border.all(color: color.withAlpha(50), width: 1),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.insert_chart_outlined_rounded,
+                color: color.withAlpha(120), size: 22),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              style: TextStyle(
+                color:    color.withAlpha(160),
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

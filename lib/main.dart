@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'agent/global_agent.dart';
 import 'providers/theme_notifier.dart';
 import 'screens/login_screen.dart';
 import 'screens/admin_login_screen.dart';
+import 'widgets/global_agent_overlay.dart';
 
 // ─── Palette ──────────────────────────────────────────────────────────────────
 const _primaryBlue     = Color(0xFF2D7DD2); // soft medium blue
@@ -33,17 +35,21 @@ class _EvaluationAppState extends State<EvaluationApp> {
       notifier: _themeNotifier,
       child: ValueListenableBuilder<ThemeMode>(
         valueListenable: _themeNotifier,
-        builder: (_, mode, __) => MaterialApp(
+          builder: (_, mode, __) => MaterialApp(
           title: 'Évaluation',
           debugShowCheckedModeBanner: false,
           theme: _buildTheme(Brightness.light),
           darkTheme: _buildTheme(Brightness.dark),
           themeMode: mode,
+          navigatorKey:      kNavigatorKey,
+          navigatorObservers: [kRouteObserver],
           initialRoute: '/',
           routes: {
             '/':      (_) => const LoginScreen(),
             '/admin': (_) => const AdminLoginScreen(),
           },
+          builder: (ctx, child) =>
+              GlobalAgentOverlay(child: child ?? const SizedBox.shrink()),
         ),
       ),
     );

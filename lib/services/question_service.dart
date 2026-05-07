@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import '../config/app_config.dart';
 import '../models/ai_report.dart';
 import '../models/audit_axe.dart';
 import '../models/evaluation_response.dart';
@@ -32,8 +33,8 @@ String friendlyError(Object e) {
 }
 
 class QuestionService {
-  // ── Changer uniquement cette ligne pour mettre à jour l'IP/host ──
-  static const String _host = 'http://192.168.11.126:8080';
+  // ── URL de base — changer AppConfig.backendUrl pour mettre à jour l'IP ──
+  static const String _host = AppConfig.backendUrl;
 
   static const String _groupedUrl = '$_host/audit/questions/grouped';
   static const String _resultsUrl = '$_host/questions/result';
@@ -884,33 +885,65 @@ class QuestionService {
   /// POST /api/ai/report
   ///
   /// Generates an AI-powered audit report and returns an [AiReport].
-  /// Optional [body] parameters (username, site, etc.) are forwarded as JSON.
+  /// [body] must contain all fields required by AuditReportRequestDTO:
+  ///   username, siteName, globalScore, maxScore, percentage, status, axes.
   static Future<AiReport> fetchAiReport([
     Map<String, dynamic> body = const {},
   ]) async {
     const url = '$_host/api/ai/report';
-    debugPrint('[QuestionService] fetchAiReport POST $url');
-    debugPrint('[QuestionService] fetchAiReport body: $body');
+
+    // ── Sanitize: replace null values with safe defaults ──────────────────
+    final sanitized = <String, dynamic>{
+      'username':    (body['username']    as String?)?.isNotEmpty == true
+                         ? body['username'] : '',
+      'siteName':    (body['siteName']    as String?)?.isNotEmpty == true
+                         ? body['siteName'] : 'Site inconnu',
+      'globalScore': (body['globalScore'] as num?)?.toDouble() ?? 0.0,
+      'maxScore':    (body['maxScore']    as num?)?.toDouble() ?? 4.0,
+      'percentage':  (body['percentage']  as num?)?.toDouble() ?? 0.0,
+      'status':      (body['status']      as String?)?.isNotEmpty == true
+                         ? body['status'] : 'FAIBLE',
+      'axes':        (body['axes'] as List<dynamic>?) ?? <dynamic>[],
+    };
+
+    final encoded = jsonEncode(sanitized);
+
+    // ── Debug logs ─────────────────────────────────────────────────────────
+    debugPrint('');
+    debugPrint('═══════════════════ fetchAiReport ═══════════════════');
+    debugPrint('[QuestionService] POST $url');
+    debugPrint('[QuestionService] siteName    : ${sanitized['siteName']}');
+    debugPrint('[QuestionService] username    : ${sanitized['username']}');
+    debugPrint('[QuestionService] globalScore : ${sanitized['globalScore']}');
+    debugPrint('[QuestionService] percentage  : ${sanitized['percentage']}%');
+    debugPrint('[QuestionService] status      : ${sanitized['status']}');
+    debugPrint('[QuestionService] axes count  : '
+        '${(sanitized['axes'] as List).length}');
+    debugPrint('[QuestionService] JSON body   : '
+        '${encoded.substring(0, encoded.length.clamp(0, 600))}'
+        '${encoded.length > 600 ? "…(tronqué)" : ""}');
+    debugPrint('═════════════════════════════════════════════════════');
+    debugPrint('');
 
     try {
       final resp = await http
           .post(
             Uri.parse(url),
             headers: {'Content-Type': 'application/json'},
-            body: body.isEmpty ? '{}' : jsonEncode(body),
+            body: encoded,
           )
-          // AI generation can take longer than the default timeout
-          .timeout(const Duration(seconds: 60));
+          // Gemini generation can take up to 60 s
+          .timeout(const Duration(seconds: 90));
 
       debugPrint('[QuestionService] fetchAiReport status : ${resp.statusCode}');
       debugPrint(
-        '[QuestionService] fetchAiReport body   : '
+        '[QuestionService] fetchAiReport response: '
         '${resp.body.substring(0, resp.body.length.clamp(0, 400))}'
         '${resp.body.length > 400 ? "…(tronqué)" : ""}',
       );
 
       if (resp.statusCode != 200 && resp.statusCode != 201) {
-        throw Exception('Serveur : erreur ${resp.statusCode}');
+        throw Exception('Serveur : erreur ${resp.statusCode} — ${resp.body}');
       }
 
       final data = jsonDecode(resp.body);

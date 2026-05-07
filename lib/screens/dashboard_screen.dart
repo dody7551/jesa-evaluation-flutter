@@ -1,8 +1,11 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../agent/screen_context.dart';
+import '../agent/screen_context_mixin.dart';
 import '../models/axe_result.dart';
 import '../models/evaluation_result.dart';
 import '../models/history_item.dart';
+import '../providers/dynamic_ui_state.dart';
 import '../services/question_service.dart';
 import 'ai_report_screen.dart';
 import 'audit_history_screen.dart';
@@ -120,14 +123,60 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen>
+    with ScreenContextMixin {
   final _service = QuestionService();
   late Future<List<dynamic>> _dataFuture;
+
+  // ── ScreenContextMixin ────────────────────────────────────────────────────
+
+  @override
+  ScreenContext buildScreenContext() => const ScreenContext(
+        screenName: 'DashboardScreen',
+        widgetDescriptors: [
+          WidgetDescriptor(
+            id:          'profileHeader',
+            description: 'En-tête du profil avec avatar (initiale), nom et badge de rôle',
+            properties:  ['backgroundColor', 'textColor', 'visible'],
+          ),
+          WidgetDescriptor(
+            id:          'scoreCard',
+            description: 'Carte du score principal avec jauge circulaire et pourcentage',
+            properties:  ['backgroundColor', 'visible', 'scale'],
+          ),
+          WidgetDescriptor(
+            id:          'scoreCards',
+            description: 'Rangée de 3 cartes KPI : total audits, score moyen, meilleur score',
+            properties:  ['backgroundColor', 'visible'],
+          ),
+          WidgetDescriptor(
+            id:          'auditCard',
+            description: 'Carte affichant le dernier audit effectué (site, date, score, progression)',
+            properties:  ['backgroundColor', 'visible'],
+          ),
+          WidgetDescriptor(
+            id:          'auditDistribution',
+            description: 'Graphique d\'évolution des scores sur les derniers audits',
+            properties:  ['visible', 'scale'],
+          ),
+          WidgetDescriptor(
+            id:          'historyCard',
+            description: 'Aperçu des derniers audits avec lien "Voir tout"',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'quickActionsSection',
+            description: 'Section avec les boutons d\'action rapide (Nouvel audit, Historique)',
+            properties:  ['visible'],
+          ),
+        ],
+      );
 
   @override
   void initState() {
     super.initState();
     _load();
+    registerContext(); // ScreenContextMixin: initial registration
   }
 
   void _load() {
@@ -293,6 +342,19 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (UPDATE_WIDGET target: "profileHeader") ───────────
+    final dyn = DynamicUiScope.of(context).getWidgetState('profileHeader');
+    debugPrint('[DYNAMIC_UI] profileHeader rebuild — props=$dyn');
+
+    final visible   = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final avatarBg  = UiPropertyParser.parseColor(
+        dyn['backgroundColor'], const Color(0xFF2370C0));
+    final textColor = UiPropertyParser.parseColor(
+        dyn['textColor'], _kTextDark);
+    // ──────────────────────────────────────────────────────────────────────
+
+    if (!visible) return const SizedBox.shrink();
+
     final name    = (username?.isNotEmpty == true) ? username! : null;
     final initial = name != null ? name[0].toUpperCase() : 'U';
 
@@ -300,12 +362,13 @@ class _TopBar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 14, 8, 10),
       child: Row(
         children: [
-          Container(
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 300),
             width: 42, height: 42,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: LinearGradient(
-                colors: [Color(0xFF2370C0), _kBlue],
+                colors: [avatarBg, _kBlue],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
@@ -324,10 +387,13 @@ class _TopBar extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  name != null ? '${_greeting()}, $name' : 'Tableau de bord',
-                  style: const TextStyle(
-                    color: _kTextDark, fontSize: 16, fontWeight: FontWeight.w700,
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 300),
+                  style: TextStyle(
+                    color: textColor, fontSize: 16, fontWeight: FontWeight.w700,
+                  ),
+                  child: Text(
+                    name != null ? '${_greeting()}, $name' : 'Tableau de bord',
                   ),
                 ),
                 Text(
@@ -365,17 +431,31 @@ class _ScoreCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _GlassCard(
+    // ── Dynamic binding (UPDATE_WIDGET target: "scoreCard") ───────────────
+    final dyn = DynamicUiScope.of(context).getWidgetState('scoreCard');
+    debugPrint('[DYNAMIC_UI] scoreCard rebuild — props=$dyn');
+
+    final visible  = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final scale    = (dyn['scale'] as num?)?.toDouble() ?? 1.0;
+    final dynColor = UiPropertyParser.parseColor(dyn['backgroundColor'], color);
+    // ──────────────────────────────────────────────────────────────────────
+
+    if (!visible) return const SizedBox.shrink();
+
+    return Transform.scale(
+      scale: scale,
+      child: _GlassCard(
       padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 24),
       child: Column(
         children: [
-          _RingGauge(pct: pct, color: color),
+          _RingGauge(pct: pct, color: dynColor),
           const SizedBox(height: 20),
-          Container(
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 300),
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 9),
             decoration: BoxDecoration(
-              color:        color.withAlpha(28),
-              border:       Border.all(color: color.withAlpha(110), width: 1.5),
+              color:        dynColor.withAlpha(28),
+              border:       Border.all(color: dynColor.withAlpha(110), width: 1.5),
               borderRadius: BorderRadius.circular(30),
             ),
             child: Row(
@@ -383,13 +463,13 @@ class _ScoreCard extends StatelessWidget {
               children: [
                 Container(
                   width: 9, height: 9,
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: dynColor),
                 ),
                 const SizedBox(width: 9),
                 Text(
                   status.toUpperCase(),
                   style: TextStyle(
-                    color:        color,
+                    color:        dynColor,
                     fontWeight:   FontWeight.w800,
                     fontSize:     13,
                     letterSpacing: 1.4,
@@ -399,6 +479,7 @@ class _ScoreCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -557,15 +638,28 @@ class _MetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (UPDATE_WIDGET target: "scoreCards") ──────────────
+    final dyn = DynamicUiScope.of(context).getWidgetState('scoreCards');
+    debugPrint('[DYNAMIC_UI] scoreCards/$label rebuild — props=$dyn');
+
+    final visible  = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final dynColor = UiPropertyParser.parseColor(dyn['backgroundColor'], color);
+    // ──────────────────────────────────────────────────────────────────────
+
+    if (!visible) return const SizedBox.shrink();
+
     return _GlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 300),
             width: 36, height: 36,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: color.withAlpha(28)),
-            child: Icon(icon, color: color, size: 18),
+            decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: dynColor.withAlpha(28)),
+            child: Icon(icon, color: dynColor, size: 18),
           ),
           const SizedBox(height: 10),
           Text(value,
@@ -593,6 +687,16 @@ class _LineChartCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (UPDATE_WIDGET target: "auditDistribution") ───────
+    final dyn = DynamicUiScope.of(context).getWidgetState('auditDistribution');
+    debugPrint('[DYNAMIC_UI] auditDistribution rebuild — props=$dyn');
+
+    final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final scale   = (dyn['scale'] as num?)?.toDouble() ?? 1.0;
+    // ──────────────────────────────────────────────────────────────────────
+
+    if (!visible) return const SizedBox.shrink();
+
     // Keep the last 10 evaluations for readability.
     final items  = history.length > 10
         ? history.sublist(history.length - 10)
@@ -600,7 +704,9 @@ class _LineChartCard extends StatelessWidget {
     final values  = items.map((h) => _toPct(h.score)).toList();
     final xLabels = items.map((h) => _shortDate(h.createdAt)).toList();
 
-    return _GlassCard(
+    return Transform.scale(
+      scale: scale,
+      child: _GlassCard(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -631,7 +737,8 @@ class _LineChartCard extends StatelessWidget {
           ),
         ],
       ),
-    );
+      ), // _GlassCard
+    ); // Transform.scale
   }
 }
 
@@ -1200,6 +1307,12 @@ class _HistoryShortcutCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic binding (target: "historyCard") ─────────────────────────────
+    final dyn     = DynamicUiScope.of(context).getWidgetState('historyCard');
+    debugPrint('[DYNAMIC_UI] historyCard rebuild — props=$dyn');
+    final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    if (!visible) return const SizedBox.shrink();
+
     final count = history.length;
 
     return GestureDetector(

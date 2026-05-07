@@ -2,7 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../agent/screen_context.dart';
+import '../agent/screen_context_mixin.dart';
 import '../models/history_item.dart';
+import '../providers/dynamic_ui_state.dart';
 import '../services/question_service.dart';
 import 'audit_axes_screen.dart';
 
@@ -93,7 +96,7 @@ class AuditHistoryScreen extends StatefulWidget {
 }
 
 class _AuditHistoryScreenState extends State<AuditHistoryScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, ScreenContextMixin {
   late final AnimationController _fadeCtrl;
   late final Animation<double>   _fadeAnim;
 
@@ -123,7 +126,42 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
     if (widget.history.isEmpty && widget.username != null) {
       _fetchUserHistory();
     }
+    registerContext(); // ScreenContextMixin: initial registration
   }
+
+  // ── ScreenContextMixin ────────────────────────────────────────────────────
+
+  @override
+  ScreenContext buildScreenContext() => const ScreenContext(
+        screenName: 'AuditHistoryScreen',
+        widgetDescriptors: [
+          WidgetDescriptor(
+            id:          'historySearchBar',
+            description: 'Barre de recherche pour filtrer les audits par site ou auditeur',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'auditHistoryList',
+            description: 'Liste complète des audits passés',
+            properties:  ['visible'],
+          ),
+          WidgetDescriptor(
+            id:          'auditCard',
+            description: 'Carte d\'un audit individuel dans l\'historique (site, date, score)',
+            properties:  ['backgroundColor', 'visible', 'scale'],
+          ),
+          WidgetDescriptor(
+            id:          'continueButton',
+            description: 'Bouton "Continuer" sur chaque carte d\'audit pour reprendre l\'audit',
+            properties:  ['backgroundColor', 'textColor', 'visible', 'text'],
+          ),
+          WidgetDescriptor(
+            id:          'statusBadge',
+            description: 'Badge de statut coloré (Excellent/Moyen/Faible) sur la carte',
+            properties:  ['backgroundColor', 'visible'],
+          ),
+        ],
+      );
 
   Future<void> _fetchUserHistory() async {
     if (!mounted) return;
@@ -438,189 +476,210 @@ class AuditCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic UI bindings ─────────────────────────────────────────────────
+    final dynCard   = DynamicUiScope.of(context).getWidgetState('auditCard');
+    final dynBtn    = DynamicUiScope.of(context).getWidgetState('continueButton');
+    debugPrint('[DYNAMIC_UI] auditCard rebuild — props=$dynCard');
+    debugPrint('[DYNAMIC_UI] continueButton rebuild — props=$dynBtn');
+
+    final cardVisible = UiPropertyParser.parseVisibility(dynCard['visible'], true);
+    final cardBg      = UiPropertyParser.parseColor(dynCard['backgroundColor'], Colors.white);
+    final cardScale   = (dynCard['scale'] as num?)?.toDouble() ?? 1.0;
+
+    final btnBg    = UiPropertyParser.parseColor(dynBtn['backgroundColor'], _kPrimary);
+    final btnText  = UiPropertyParser.parseText(dynBtn['text'], 'Continuer');
+    final btnColor = UiPropertyParser.parseColor(dynBtn['textColor'], Colors.white);
+
+    if (!cardVisible) return const SizedBox.shrink();
+
     final score      = item.score;
     final completion = item.completionPct;
     final color      = _statusColor(score);
     final label      = _statusLabel(score);
     final barVal     = (completion / 100).clamp(0.0, 1.0);
 
-    return Container(
-      decoration: BoxDecoration(
-        color:        Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border:       Border.all(color: _kCardBorder),
-        boxShadow: [
-          BoxShadow(
-            color:      Colors.black.withAlpha(10),
-            blurRadius: 10,
-            offset:     const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          // ── Accent top bar ──────────────────────────────────────────
-          Container(
-            height: 4,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                  colors: [color.withAlpha(140), color]),
-              borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(20)),
+    return Transform.scale(
+      scale: cardScale,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        decoration: BoxDecoration(
+          color:        cardBg,
+          borderRadius: BorderRadius.circular(20),
+          border:       Border.all(color: _kCardBorder),
+          boxShadow: [
+            BoxShadow(
+              color:      Colors.black.withAlpha(10),
+              blurRadius: 10,
+              offset:     const Offset(0, 3),
             ),
-          ),
+          ],
+        ),
+        child: Column(
+          children: [
+            // ── Accent top bar ──────────────────────────────────────────
+            Container(
+              height: 4,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                    colors: [color.withAlpha(140), color]),
+                borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(20)),
+              ),
+            ),
 
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── Row 1: index + site + status badge ─────────────────
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Score circle
-                    _ScoreCircle(score: score, color: color),
-                    const SizedBox(width: 14),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ── Row 1: index + site + status badge ─────────────────
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Score circle
+                      _ScoreCircle(score: score, color: color),
+                      const SizedBox(width: 14),
 
-                    // Site + auditor
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.siteName?.isNotEmpty == true
-                                ? item.siteName!
-                                : 'Site inconnu',
-                            style: const TextStyle(
-                              color:      _kTextDark,
-                              fontWeight: FontWeight.w700,
-                              fontSize:   15,
-                              height:     1.2,
+                      // Site + auditor
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.siteName?.isNotEmpty == true
+                                  ? item.siteName!
+                                  : 'Site inconnu',
+                              style: const TextStyle(
+                                color:      _kTextDark,
+                                fontWeight: FontWeight.w700,
+                                fontSize:   15,
+                                height:     1.2,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 3),
-                          Row(
-                            children: [
-                              const Icon(Icons.person_outline_rounded,
-                                  size: 12, color: _kTextMedium),
-                              const SizedBox(width: 4),
-                              Expanded(
-                                child: Text(
-                                  item.username?.isNotEmpty == true
-                                      ? item.username!
-                                      : 'Auditeur inconnu',
-                                  style: TextStyle(
-                                    color:    _kTextMedium.withAlpha(200),
-                                    fontSize: 12,
+                            const SizedBox(height: 3),
+                            Row(
+                              children: [
+                                const Icon(Icons.person_outline_rounded,
+                                    size: 12, color: _kTextMedium),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    item.username?.isNotEmpty == true
+                                        ? item.username!
+                                        : 'Auditeur inconnu',
+                                    style: TextStyle(
+                                      color:    _kTextMedium.withAlpha(200),
+                                      fontSize: 12,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              const Icon(Icons.calendar_today_rounded,
-                                  size: 11, color: _kTextMedium),
-                              const SizedBox(width: 4),
-                              Text(
-                                _formatDate(item.createdAt),
-                                style: TextStyle(
-                                  color:    _kTextMedium.withAlpha(160),
-                                  fontSize: 11,
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                const Icon(Icons.calendar_today_rounded,
+                                    size: 11, color: _kTextMedium),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _formatDate(item.createdAt),
+                                  style: TextStyle(
+                                    color:    _kTextMedium.withAlpha(160),
+                                    fontSize: 11,
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
 
-                    // Status badge
-                    _StatusBadge(label: label, color: color),
-                  ],
-                ),
+                      // Status badge
+                      _StatusBadge(label: label, color: color),
+                    ],
+                  ),
 
-                const SizedBox(height: 14),
-                const Divider(height: 1, color: _kCardBorder),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 14),
+                  const Divider(height: 1, color: _kCardBorder),
+                  const SizedBox(height: 12),
 
-                // ── Progress bar section ────────────────────────────────
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Progression',
-                      style: TextStyle(
-                        color:      _kTextMedium.withAlpha(200),
-                        fontSize:   12,
-                        fontWeight: FontWeight.w500,
+                  // ── Progress bar section ──────────────────────────────────
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Progression',
+                        style: TextStyle(
+                          color:      _kTextMedium.withAlpha(200),
+                          fontSize:   12,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
-                    Text(
-                      '${completion.round()}%',
-                      style: const TextStyle(
-                        color:      _kPrimary,
-                        fontSize:   12,
-                        fontWeight: FontWeight.w700,
+                      Text(
+                        '${completion.round()}%',
+                        style: const TextStyle(
+                          color:      _kPrimary,
+                          fontSize:   12,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: barVal),
-                    duration: const Duration(milliseconds: 700),
-                    curve: Curves.easeOut,
-                    builder: (_, v, __) => LinearProgressIndicator(
-                      value:           v,
-                      minHeight:       7,
-                      backgroundColor: const Color(0xFFE0EEF8),
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        completion >= 100 ? _kGreen : _kPrimary,
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0, end: barVal),
+                      duration: const Duration(milliseconds: 700),
+                      curve: Curves.easeOut,
+                      builder: (_, v, __) => LinearProgressIndicator(
+                        value:           v,
+                        minHeight:       7,
+                        backgroundColor: const Color(0xFFE0EEF8),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          completion >= 100 ? _kGreen : _kPrimary,
+                        ),
                       ),
                     ),
                   ),
-                ),
 
-                const SizedBox(height: 14),
+                  const SizedBox(height: 14),
 
-                // ── Action buttons ─────────────────────────────────────
-                Row(
-                  children: [
-                    // Voir (secondary)
-                    Expanded(
-                      child: _OutlineBtn(
-                        label:   'Voir',
-                        icon:    Icons.visibility_rounded,
-                        color:   _kPrimary,
-                        onPressed: onView,
+                  // ── Action buttons ───────────────────────────────────────
+                  Row(
+                    children: [
+                      // Voir (secondary)
+                      Expanded(
+                        child: _OutlineBtn(
+                          label:     'Voir',
+                          icon:      Icons.visibility_rounded,
+                          color:     _kPrimary,
+                          onPressed: onView,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    // Continuer (primary)
-                    Expanded(
-                      flex: 2,
-                      child: _FilledBtn(
-                        label:     'Continuer',
-                        icon:      Icons.play_arrow_rounded,
-                        color:     _kPrimary,
-                        onPressed: onContinue,
+                      const SizedBox(width: 10),
+                      // Continuer (primary — dynamically bindable)
+                      Expanded(
+                        flex: 2,
+                        child: _FilledBtn(
+                          label:     btnText,
+                          icon:      Icons.play_arrow_rounded,
+                          color:     btnBg,
+                          textColor: btnColor,
+                          onPressed: onContinue,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -985,10 +1044,18 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ── Dynamic UI binding (target: "statusBadge") ──────────────────────────
+    final dyn     = DynamicUiScope.of(context).getWidgetState('statusBadge');
+    debugPrint('[DYNAMIC_UI] statusBadge rebuild — props=$dyn');
+    final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
+    final dynBg   = UiPropertyParser.parseColor(dyn['backgroundColor'], color.withAlpha(25));
+
+    if (!visible) return const SizedBox.shrink();
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color:        color.withAlpha(25),
+        color:        dynBg,
         borderRadius: BorderRadius.circular(20),
         border:       Border.all(color: color.withAlpha(90)),
       ),
@@ -1100,6 +1167,7 @@ class _FilledBtn extends StatelessWidget {
   final String       label;
   final IconData     icon;
   final Color        color;
+  final Color        textColor;
   final VoidCallback onPressed;
 
   const _FilledBtn({
@@ -1107,6 +1175,7 @@ class _FilledBtn extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.onPressed,
+    this.textColor = Colors.white,
   });
 
   @override
@@ -1118,12 +1187,11 @@ class _FilledBtn extends StatelessWidget {
         icon:  Icon(icon, size: 16),
         label: Text(
           label,
-          style: const TextStyle(
-              fontWeight: FontWeight.w700, fontSize: 13),
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
         ),
         style: ElevatedButton.styleFrom(
           backgroundColor: color,
-          foregroundColor: Colors.white,
+          foregroundColor: textColor,
           elevation:       0,
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12)),
