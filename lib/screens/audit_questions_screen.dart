@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../agent/screen_context.dart';
 import '../agent/screen_context_mixin.dart';
 import '../models/audit_axe.dart';
+import '../providers/dynamic_ui_state.dart';
 import '../services/audit_progress_service.dart';
 import '../services/question_service.dart';
 import 'result_screen.dart';
@@ -96,22 +97,32 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
           WidgetDescriptor(
             id:          'questionCard',
             description: 'Carte affichant une question d\'audit avec ses niveaux de réponse',
-            properties:  ['backgroundColor', 'visible', 'scale'],
+            properties:  [
+              'backgroundColor', 'visible', 'scale', 'borderRadius',
+            ],
           ),
           WidgetDescriptor(
             id:          'levelButtons',
             description: 'Boutons de sélection du niveau (Élémentaire, Basique, Avancé, Excellent)',
-            properties:  ['backgroundColor', 'visible'],
+            properties:  [
+              'backgroundColor', 'visible', 'scale', 'borderRadius',
+            ],
           ),
           WidgetDescriptor(
             id:          'saveButton',
             description: 'Bouton "Sauvegarder" pour enregistrer partiellement l\'audit',
-            properties:  ['backgroundColor', 'textColor', 'visible', 'text'],
+            properties:  [
+              'backgroundColor', 'textColor', 'visible', 'text',
+              'scale', 'borderRadius',
+            ],
           ),
           WidgetDescriptor(
             id:          'submitButton',
             description: 'Bouton "Terminer l\'audit" pour soumettre toutes les réponses',
-            properties:  ['backgroundColor', 'textColor', 'visible', 'text'],
+            properties:  [
+              'backgroundColor', 'textColor', 'visible', 'text',
+              'scale', 'borderRadius',
+            ],
           ),
         ],
       );
@@ -561,59 +572,89 @@ class _SaveButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = canSave && !isSaving;
+    final dynamicUi = DynamicUiScope.of(context);
+    final saveProps = dynamicUi.getWidgetState('saveButton');
+    debugPrint('[DYNAMIC_UI] saveButton rebuild');
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 300),
-      height: 46,
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: active
-            ? const Color(0xFFEAF4FF)
-            : const Color(0xFFF2F5F8),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: active
-              ? _kPrimary.withAlpha(100)
-              : _kCardBorder,
+    final visible =
+        UiPropertyParser.parseVisibility(saveProps['visible'], true);
+    if (!visible) return const SizedBox.shrink();
+
+    final scale =
+        UiPropertyParser.parseScale(saveProps['scale'], 1.0);
+    final borderR =
+        UiPropertyParser.parseRadius(saveProps['borderRadius'], 14.0);
+
+    final active = canSave && !isSaving;
+    const idleBg = Color(0xFFF2F5F8);
+    const activeBg = Color(0xFFEAF4FF);
+    final bgFallback = active ? activeBg : idleBg;
+    final Color bg = saveProps['backgroundColor'] != null
+        ? UiPropertyParser.parseColor(
+            saveProps['backgroundColor'], bgFallback,
+          )
+        : bgFallback;
+
+    final fgFallback = active ? _kPrimary : _kTextMedium;
+    final fg = UiPropertyParser.parseColor(
+        saveProps['textColor'], fgFallback);
+
+    final label =
+        UiPropertyParser.parseText(saveProps['text'], 'Sauvegarder');
+
+    return Transform.scale(
+      scale: scale,
+      alignment: Alignment.center,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        height: 46,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(borderR),
+          border: Border.all(
+            color: active
+                ? _kPrimary.withAlpha(100)
+                : _kCardBorder,
+          ),
         ),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          onTap: active ? onPressed : null,
-          borderRadius: BorderRadius.circular(14),
-          splashColor: _kPrimary.withAlpha(15),
-          child: Center(
-            child: isSaving
-                ? SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: _kPrimary.withAlpha(180),
-                    ),
-                  )
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.save_rounded,
-                        color: active ? _kPrimary : _kTextMedium,
-                        size: 16,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(borderR),
+          child: InkWell(
+            onTap: active ? onPressed : null,
+            borderRadius: BorderRadius.circular(borderR),
+            splashColor: fg.withAlpha(28),
+            child: Center(
+              child: isSaving
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: fg.withAlpha(200),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Sauvegarder',
-                        style: TextStyle(
-                          color:      active ? _kPrimary : _kTextMedium,
-                          fontWeight: FontWeight.w700,
-                          fontSize:   13,
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.save_rounded,
+                          color: fg,
+                          size: 16,
                         ),
-                      ),
-                    ],
-                  ),
+                        const SizedBox(width: 8),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            color:      fg,
+                            fontWeight: FontWeight.w700,
+                            fontSize:   13,
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
           ),
         ),
       ),
@@ -638,90 +679,124 @@ class _SubmitButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final active = canSubmit && !isSubmitting;
+    final dynamicUi = DynamicUiScope.of(context);
+    final submitProps = dynamicUi.getWidgetState('submitButton');
+    debugPrint('[DYNAMIC_UI] submitButton rebuild');
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 300),
-      height: 52,
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: active ? _kPrimary : const Color(0xFFE0EEF8),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: active
-            ? [
-                BoxShadow(
-                  color: _kPrimary.withAlpha(80),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
-                ),
-              ]
-            : null,
-        border: active
-            ? null
-            : Border.all(color: _kCardBorder),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          onTap: active ? onPressed : null,
-          borderRadius: BorderRadius.circular(16),
-          splashColor: Colors.white.withAlpha(20),
-          child: Center(
-            child: isSubmitting
-                ? const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2.5, color: Colors.white),
-                  )
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        active
-                            ? Icons.send_rounded
-                            : Icons.lock_outline_rounded,
-                        color: active
-                            ? Colors.white
-                            : _kTextMedium,
-                        size: 17,
+    final visible =
+        UiPropertyParser.parseVisibility(submitProps['visible'], true);
+    if (!visible) return const SizedBox.shrink();
+
+    final scale =
+        UiPropertyParser.parseScale(submitProps['scale'], 1.0);
+    final borderR =
+        UiPropertyParser.parseRadius(submitProps['borderRadius'], 16.0);
+
+    final active      = canSubmit && !isSubmitting;
+    const idleBg      = Color(0xFFE0EEF8);
+    final Color bgClr = submitProps['backgroundColor'] != null
+        ? UiPropertyParser.parseColor(
+            submitProps['backgroundColor'],
+            active ? _kPrimary : idleBg,
+          )
+        : (active ? _kPrimary : idleBg);
+
+    final fg = UiPropertyParser.parseColor(
+      submitProps['textColor'],
+      active ? Colors.white : _kTextMedium,
+    );
+
+    const activeLabel   = 'Terminer l\'audit (partiel possible)';
+    const inactiveLabel = 'Répondre à au moins une question';
+    final label = UiPropertyParser.parseText(
+      submitProps['text'],
+      active ? activeLabel : inactiveLabel,
+    );
+
+    return Transform.scale(
+      scale: scale,
+      alignment: Alignment.center,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        height: 52,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: bgClr,
+          borderRadius: BorderRadius.circular(borderR),
+          boxShadow: active
+              ? [
+                  BoxShadow(
+                    color: bgClr.withAlpha(80),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : null,
+          border: active
+              ? null
+              : Border.all(color: _kCardBorder),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(borderR),
+          child: InkWell(
+            onTap: active ? onPressed : null,
+            borderRadius: BorderRadius.circular(borderR),
+            splashColor: fg.withAlpha(36),
+            child: Center(
+              child: isSubmitting
+                  ? SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: fg,
                       ),
-                      const SizedBox(width: 10),
-                      Flexible(
-                        child: Text(
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
                           active
-                              ? 'Terminer l\'audit (partiel possible)'
-                              : 'Répondre à au moins une question',
-                          style: TextStyle(
-                            color: active ? Colors.white : _kTextMedium,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                              ? Icons.send_rounded
+                              : Icons.lock_outline_rounded,
+                          color: fg,
+                          size: 17,
                         ),
-                      ),
-                      if (active && globalCount > 0) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withAlpha(40),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
+                        const SizedBox(width: 10),
+                        Flexible(
                           child: Text(
-                            '$globalCount rép.',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
+                            label,
+                            style: TextStyle(
+                              color: fg,
                               fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (active && globalCount > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: fg.withAlpha(76),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '$globalCount rép.',
+                              style: TextStyle(
+                                color: fg,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
-                  ),
+                    ),
+            ),
           ),
         ),
       ),
@@ -762,138 +837,180 @@ class _QuestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dynamicUi = DynamicUiScope.of(context);
+    final qProps    = dynamicUi.getWidgetState('questionCard');
+    final lvProps   = dynamicUi.getWidgetState('levelButtons');
+
+    final qVis = UiPropertyParser.parseVisibility(qProps['visible'], true);
+    if (!qVis) return const SizedBox.shrink();
+
+    final qScale = UiPropertyParser.parseScale(qProps['scale'], 1.0);
+    final cardRadius =
+        UiPropertyParser.parseRadius(qProps['borderRadius'], 20.0);
+    final cardBg =
+        UiPropertyParser.parseColor(qProps['backgroundColor'], Colors.white);
+
+    final lvVis = UiPropertyParser.parseVisibility(lvProps['visible'], true);
+    final lvScale =
+        UiPropertyParser.parseScale(lvProps['scale'], 1.0);
+    final lvRadius =
+        UiPropertyParser.parseRadius(lvProps['borderRadius'], 14.0);
+    final lvTint = UiPropertyParser.parseColor(
+        lvProps['backgroundColor'], Colors.transparent,
+    );
+
     final isAnswered = selectedLevel != null;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 250),
-      curve: Curves.easeOut,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: isAnswered
-              ? _levelColor(selectedLevel!).withAlpha(80)
-              : _kCardBorder,
-          width: isAnswered ? 1.5 : 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-              color: Colors.black.withAlpha(10),
-              blurRadius: 8,
-              offset: const Offset(0, 2)),
-        ],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // ── Numéro + texte ───────────────────────────────
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: isAnswered
-                        ? _levelColor(selectedLevel!).withAlpha(30)
-                        : _kPrimary.withAlpha(20),
-                    border: Border.all(
-                      color: isAnswered
-                          ? _levelColor(selectedLevel!).withAlpha(100)
-                          : _kPrimary.withAlpha(60),
-                    ),
-                  ),
-                  child: Center(
-                    child: Text(
-                      '${index + 1}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: isAnswered
-                            ? _levelColor(selectedLevel!)
-                            : _kPrimary,
+    final levelRow = lvVis
+        ? Transform.scale(
+            scale: lvScale,
+            alignment: Alignment.topCenter,
+            child: Container(
+              width: double.infinity,
+              padding: lvTint.a > 0
+                  ? const EdgeInsets.all(6)
+                  : EdgeInsets.zero,
+              decoration: lvTint.a > 0
+                  ? BoxDecoration(
+                      color: lvTint.withAlpha(35),
+                      borderRadius: BorderRadius.circular(lvRadius),
+                    )
+                  : null,
+              child: Row(
+                children: List.generate(_kLevels.length, (i) {
+                  final lvl         = _kLevels[i];
+                  final isSelected  = selectedLevel == lvl.value;
+                  final description = _levelDescription(question, i);
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(left: i == 0 ? 0 : 5),
+                      child: _LevelButton(
+                        label:       lvl.label,
+                        color:       lvl.color,
+                        value:       lvl.value,
+                        isSelected:  isSelected,
+                        description: description,
+                        onTap:       () => onLevelSelect(lvl.value),
                       ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        question.question,
-                        style: const TextStyle(
-                          color: _kTextDark,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                          height: 1.4,
+                  );
+                }),
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
+
+    return Transform.scale(
+      scale: qScale,
+      alignment: Alignment.topCenter,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(cardRadius),
+          border: Border.all(
+            color: isAnswered
+                ? _levelColor(selectedLevel!).withAlpha(80)
+                : _kCardBorder,
+            width: isAnswered ? 1.5 : 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+                color: Colors.black.withAlpha(10),
+                blurRadius: 8,
+                offset: const Offset(0, 2)),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isAnswered
+                          ? _levelColor(selectedLevel!).withAlpha(30)
+                          : _kPrimary.withAlpha(20),
+                      border: Border.all(
+                        color: isAnswered
+                            ? _levelColor(selectedLevel!).withAlpha(100)
+                            : _kPrimary.withAlpha(60),
+                      ),
+                    ),
+                    child: Center(
+                      child: Text(
+                        '${index + 1}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: isAnswered
+                              ? _levelColor(selectedLevel!)
+                              : _kPrimary,
                         ),
                       ),
-                      if (question.elementAVerifier.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Row(
-                          crossAxisAlignment:
-                              CrossAxisAlignment.start,
-                          children: [
-                            const Icon(Icons.info_outline_rounded,
-                                size: 12,
-                                color: _kTextMedium),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                question.elementAVerifier,
-                                style: const TextStyle(
-                                  color: _kTextMedium,
-                                  fontSize: 12,
-                                  height: 1.3,
-                                  fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          question.question,
+                          style: const TextStyle(
+                            color: _kTextDark,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                            height: 1.4,
+                          ),
+                        ),
+                        if (question.elementAVerifier.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            crossAxisAlignment:
+                                CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.info_outline_rounded,
+                                  size: 12,
+                                  color: _kTextMedium),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  question.elementAVerifier,
+                                  style: const TextStyle(
+                                    color: _kTextMedium,
+                                    fontSize: 12,
+                                    height: 1.3,
+                                    fontStyle: FontStyle.italic,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                ),
-                if (isAnswered)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Icon(Icons.check_circle_rounded,
-                        color: _levelColor(selectedLevel!),
-                        size: 20),
-                  ),
-              ],
-            ),
-
-            const SizedBox(height: 14),
-
-            // ── 4 boutons de niveau ──────────────────────────
-            Row(
-              children: List.generate(_kLevels.length, (i) {
-                final lvl         = _kLevels[i];
-                final isSelected  = selectedLevel == lvl.value;
-                final description = _levelDescription(question, i);
-                return Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(left: i == 0 ? 0 : 5),
-                    child: _LevelButton(
-                      label:       lvl.label,
-                      color:       lvl.color,
-                      value:       lvl.value,
-                      isSelected:  isSelected,
-                      description: description,
-                      onTap:       () => onLevelSelect(lvl.value),
                     ),
                   ),
-                );
-              }),
-            ),
-          ],
+                  if (isAnswered)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Icon(Icons.check_circle_rounded,
+                          color: _levelColor(selectedLevel!),
+                          size: 20),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              levelRow,
+            ],
+          ),
         ),
       ),
     );

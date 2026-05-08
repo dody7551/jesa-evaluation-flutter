@@ -179,6 +179,17 @@ abstract final class UiPropertyParser {
     return (result ?? fallback).clamp(0.0, 100.0);
   }
 
+  // ── Scale ─────────────────────────────────────────────────────────────────
+
+  /// Uniform scale for [Transform.scale] ([num] or numeric [String]).
+  static double parseScale(dynamic value, double fallback) {
+    double? raw;
+    if (value is num) raw = value.toDouble();
+    if (value is String) raw = double.tryParse(value);
+    if (raw == null) return fallback;
+    return raw.clamp(0.25, 4.0);
+  }
+
   // ── Visibility ────────────────────────────────────────────────────────────
 
   /// Parses visibility from:
