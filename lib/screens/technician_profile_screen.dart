@@ -6,6 +6,7 @@ import '../models/history_item.dart';
 import '../services/question_service.dart';
 import '../utils/audit_logic.dart';
 import '../utils/logout_helper.dart';
+import '../utils/score_engine.dart';
 import 'audit_axes_screen.dart';
 import 'audit_history_screen.dart';
 import 'audit_start_screen.dart';
@@ -28,10 +29,9 @@ Color _scoreColor(double pct) {
   return _kRed;
 }
 
-String _scoreLabel(double pct) {
-  if (pct >= 80) return 'Excellent';
-  if (pct >= 50) return 'Moyen';
-  return 'Faible';
+String _scoreLabel(BuildContext context, double pct) {
+  final en = Localizations.localeOf(context).languageCode == 'en';
+  return coarseTierLabelFromPercent(pct, english: en);
 }
 
 String _formatDate(String raw) {
@@ -113,9 +113,14 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen>
 
   int    get _total   => _history.length;
   double get _average => _history.isEmpty ? 0.0
-      : _history.map((e) => e.score).reduce((a, b) => a + b) / _total;
-  double get _best    => _history.isEmpty ? 0.0
-      : _history.map((e) => e.score).reduce((a, b) => a > b ? a : b);
+      : _history
+              .map((e) => displayPercentFromHistoryScore(e.score))
+              .reduce((a, b) => a + b) /
+          _total;
+  double get _best => _history.isEmpty ? 0.0
+      : _history
+          .map((e) => displayPercentFromHistoryScore(e.score))
+          .reduce((a, b) => a > b ? a : b);
 
   HistoryItem? get _lastAudit =>
       _history.isNotEmpty ? _history.last : null;
@@ -137,6 +142,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen>
           builder: (_) => AuditAxesScreen(
             username:       item.username ?? widget.username,
             siteName:       item.siteName ?? '',
+            entityName:     audit.entityName,
             auditId:        item.id,
             initialAnswers: audit.answers,
           ),
@@ -405,9 +411,10 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen>
     final item = _lastAudit;
     if (item == null) return const SizedBox.shrink();
 
-    final score  = item.score;
-    final color  = _scoreColor(score);
-    final label  = _scoreLabel(score);
+    final rawLevel = item.score;
+    final pct      = displayPercentFromHistoryScore(rawLevel);
+    final color    = _scoreColor(pct);
+    final label    = _scoreLabel(context, pct);
     final compl  = item.completionPct;
     final barVal = (compl / 100).clamp(0.0, 1.0);
 
@@ -493,7 +500,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen>
                             size: 12, color: _kTextMedium),
                         const SizedBox(width: 5),
                         Text(
-                          '${score.round()}%',
+                          '${pct.round()}%',
                           style: TextStyle(
                             color:      color,
                             fontSize:   12,
@@ -728,8 +735,8 @@ class _DetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final score = item.score;
-    final color = _scoreColor(score);
+    final pct   = displayPercentFromHistoryScore(item.score);
+    final color = _scoreColor(pct);
     final compl = item.completionPct;
 
     return Container(
@@ -782,7 +789,7 @@ class _DetailSheet extends StatelessWidget {
                     _SheetStat(
                       icon:  Icons.auto_graph_rounded,
                       label: 'Score',
-                      value: '${score.round()}%',
+                      value: '${pct.round()}%',
                       color: color,
                     ),
                     const SizedBox(width: 10),
@@ -796,7 +803,7 @@ class _DetailSheet extends StatelessWidget {
                     _SheetStat(
                       icon:  Icons.star_rounded,
                       label: 'Niveau',
-                      value: _scoreLabel(score),
+                      value: _scoreLabel(context, pct),
                       color: color,
                     ),
                   ],
@@ -1042,9 +1049,9 @@ class _MiniHistoryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final score = item.score;
-    final color = _scoreColor(score);
-    final level = getLevel(score);
+    final pct = displayPercentFromHistoryScore(item.score);
+    final color = _scoreColor(pct);
+    final level = getLevel(pct);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1063,7 +1070,7 @@ class _MiniHistoryCard extends StatelessWidget {
       child: Row(
         children: [
           // Score circle mini
-          _MiniScoreCircle(score: score, color: color),
+          _MiniScoreCircle(displayPct: pct, color: color),
           const SizedBox(width: 12),
 
           Expanded(
@@ -1102,9 +1109,9 @@ class _MiniHistoryCard extends StatelessWidget {
 }
 
 class _MiniScoreCircle extends StatelessWidget {
-  final double score;
+  final double displayPct;
   final Color  color;
-  const _MiniScoreCircle({required this.score, required this.color});
+  const _MiniScoreCircle({required this.displayPct, required this.color});
 
   @override
   Widget build(BuildContext context) {
@@ -1112,14 +1119,14 @@ class _MiniScoreCircle extends StatelessWidget {
       width: 42,
       height: 42,
       child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: score / 100),
+        tween: Tween(begin: 0, end: (displayPct / 100).clamp(0.0, 1.0)),
         duration: const Duration(milliseconds: 600),
         curve: Curves.easeOut,
         builder: (_, t, __) => CustomPaint(
           painter: _CirclePainter(ratio: t, color: color),
           child: Center(
             child: Text(
-              '${score.round()}',
+              '${displayPct.round()}',
               style: TextStyle(
                 color:      color,
                 fontSize:   10,

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../agent/global_agent.dart';
 import '../agent/screen_context.dart';
 import '../providers/agent_state.dart';
+import '../providers/dynamic_chart_state.dart';
 import '../providers/dynamic_ui_state.dart';
 import 'agent_fab.dart';
 import 'agent_panel.dart';
@@ -14,7 +15,7 @@ import 'agent_panel.dart';
 /// Injected via [MaterialApp.builder].
 ///
 /// ## What it does
-/// 1. Provides [DynamicUiScope], [AgentScope], [ScreenContextScope] globally.
+/// 1. Provides [DynamicChartScope], [DynamicUiScope], [AgentScope], [ScreenContextScope] globally.
 /// 2. Inserts the floating AI button as an [OverlayEntry] directly into the
 ///    Navigator's [Overlay] — the same mechanism used by Flutter's own dialogs
 ///    and sheets. This guarantees:
@@ -196,13 +197,16 @@ class _GlobalAgentOverlayState extends State<GlobalAgentOverlay>
   Widget build(BuildContext context) {
     debugPrint('[GlobalAgentOverlay] build');
     // No Stack here — the FAB lives in the Navigator's Overlay instead.
-    return DynamicUiScope(
-      notifier: kDynamicUiState,
-      child: AgentScope(
-        notifier: kAgentState,
-        child: ScreenContextScope(
-          notifier: kScreenContext,
-          child: widget.child,
+    return DynamicChartScope(
+      notifier: kDynamicChartState,
+      child: DynamicUiScope(
+        notifier: kDynamicUiState,
+        child: AgentScope(
+          notifier: kAgentState,
+          child: ScreenContextScope(
+            notifier: kScreenContext,
+            child: widget.child,
+          ),
         ),
       ),
     );

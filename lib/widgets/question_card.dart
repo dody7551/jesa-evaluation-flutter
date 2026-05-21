@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+
 import '../models/question.dart';
+import '../utils/score_engine.dart';
 
 // ── Palette (alignée sur le QuizScreen) ──────────────────────────────────────
 const _kPrimary    = Color(0xFF2D7DD2);
@@ -14,13 +16,10 @@ const _kGreen  = Color(0xFF3DAA6D);
 // A=1, B=2, C=3, D=4
 const _keyToValue = {'A': 1, 'B': 2, 'C': 3, 'D': 4};
 
-String getLabel(int value) => switch (value) {
-      1 => 'Mauvais',
-      2 => 'Moyen',
-      3 => 'Bien',
-      4 => 'Excellent',
-      _ => '',
-    };
+String ratingLabel(BuildContext context, int value) {
+  final en = Localizations.localeOf(context).languageCode == 'en';
+  return levelLabel(value.clamp(1, 4), english: en);
+}
 
 Color getColor(int value) => switch (value) {
       1 => _kRed,
@@ -184,7 +183,7 @@ class _OptionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final value      = _keyToValue[optionKey]!;
     final levelColor = getColor(value);
-    final label      = getLabel(value);
+    final label      = ratingLabel(context, value);
     final icon       = _getIcon(value);
 
     return Padding(
@@ -250,7 +249,7 @@ class _OptionButton extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Badge Mauvais / Moyen / Bien / Excellent
+                      // Badge niveau industriel (1–4)
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 2),

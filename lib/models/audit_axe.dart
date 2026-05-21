@@ -68,10 +68,37 @@ class AuditQuestion {
 }
 
 class AuditAxe {
-  final String             nom;
+  final String              nom;
   final List<AuditQuestion> questions;
 
-  AuditAxe({required this.nom, required this.questions});
+  /// Backend-declared count for this axis (independent of lazy-loaded [questions]).
+  /// Keys: questionCount, questionsCount, nbQuestions, nombreQuestions, …
+  final int? declaredQuestionCount;
+
+  AuditAxe({
+    required this.nom,
+    required this.questions,
+    this.declaredQuestionCount,
+  });
+
+  static int? _declaredCountFromAxeJson(Map<String, dynamic> json) {
+    final v = json['questionCount'] ??
+        json['questionsCount'] ??
+        json['nbQuestions'] ??
+        json['nombreQuestions'] ??
+        json['nombre_questions'] ??
+        json['questionsTotal'] ??
+        json['totalQuestionCount'];
+    if (v is num) {
+      final n = v.round();
+      return n > 0 ? n : null;
+    }
+    if (v is String) {
+      final n = int.tryParse(v.trim());
+      if (n != null && n > 0) return n;
+    }
+    return null;
+  }
 
   factory AuditAxe.fromJson(Map<String, dynamic> json) {
     // Accept several possible key names for the questions list
@@ -106,6 +133,7 @@ class AuditAxe {
         ?? (json['theme'] as String?)
         ?? '',
       questions: parsed,
+      declaredQuestionCount: _declaredCountFromAxeJson(json),
     );
   }
 

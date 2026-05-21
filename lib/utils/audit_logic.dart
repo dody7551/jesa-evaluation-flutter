@@ -1,36 +1,47 @@
 import 'package:flutter/material.dart';
 
+import 'score_engine.dart';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Niveaux de maturité
 // ─────────────────────────────────────────────────────────────────────────────
 
 enum AuditLevel { faible, moyen, bon, excellent }
 
-/// Convertit un score sur 4 (1-4) en pourcentage 0-100.
-double scoreToPct(double score) => (score / 4 * 100).clamp(0.0, 100.0);
+/// Convertit une moyenne 1–4 en pourcentage industriel ; si [score] > 4, traité comme % déjà calibré.
+/// **Préférer [averageIndustrialPercentFromLevels] avec la liste des niveaux réels.**
+@Deprecated('Utiliser averageIndustrialPercentFromLevels(levels) ou displayPercentFromHistoryScore')
+double scoreToPct(double score) {
+  if (score.isNaN || score.isInfinite) return 0;
+  if (score > 4) return score.clamp(0.0, 100.0);
+  if (score <= 0) return 0;
+  return averageLevelToIndustrialPercent(score);
+}
 
-/// Détermine le niveau de maturité à partir d'un pourcentage (0-100).
+/// Détermine le niveau (enum) à partir d'un pourcentage (0-100).
 ///
-/// - 0  – 40  → Faible
-/// - 40 – 70  → Moyen
-/// - 70 – 90  → Bon
-/// - 90 – 100 → Excellent
+/// Seuils alignés sur les paliers d'affichage ; les libellés UI utilisent
+/// [AuditLevelX.label] → terminologie industrielle (Élémentaire…Excellent).
 AuditLevel getLevel(double pct) {
-  if (pct < 40)  return AuditLevel.faible;
-  if (pct < 70)  return AuditLevel.moyen;
-  if (pct < 90)  return AuditLevel.bon;
-  return AuditLevel.excellent;
+  final n = industrialDiscreteLevelFromPercent(pct);
+  return switch (n) {
+    1 => AuditLevel.faible,
+    2 => AuditLevel.moyen,
+    3 => AuditLevel.bon,
+    4 => AuditLevel.excellent,
+    _ => AuditLevel.faible,
+  };
 }
 
 // ── Accesseurs par niveau ────────────────────────────────────────────────────
 
 extension AuditLevelX on AuditLevel {
-  String get label => switch (this) {
-        AuditLevel.faible    => 'Faible',
-        AuditLevel.moyen     => 'Moyen',
-        AuditLevel.bon       => 'Bon',
-        AuditLevel.excellent => 'Excellent',
-      };
+  String get label => levelLabel(switch (this) {
+        AuditLevel.faible => 1,
+        AuditLevel.moyen => 2,
+        AuditLevel.bon => 3,
+        AuditLevel.excellent => 4,
+      });
 
   Color get color => switch (this) {
         AuditLevel.faible    => const Color(0xFFD95F5F), // rouge doux
@@ -48,10 +59,14 @@ extension AuditLevelX on AuditLevel {
 
   /// Description courte affichée dans les badges.
   String get description => switch (this) {
-        AuditLevel.faible    => 'Des actions correctives urgentes sont requises.',
-        AuditLevel.moyen     => 'Des améliorations ciblées sont possibles.',
-        AuditLevel.bon       => 'Bonne maîtrise — continuez à progresser.',
-        AuditLevel.excellent => 'Performance exemplaire — maintenez le cap !',
+        AuditLevel.faible =>
+          'Niveau élémentaire — des actions correctives sont à prévoir.',
+        AuditLevel.moyen =>
+          'Niveau basique — des améliorations ciblées sont possibles.',
+        AuditLevel.bon =>
+          'Niveau avancé — solide maîtrise, continuez à progresser.',
+        AuditLevel.excellent =>
+          'Niveau excellent — performance exemplaire, maintenez le cap !',
       };
 }
 

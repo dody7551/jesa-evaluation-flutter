@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
+import 'package:evaluation_app_flutter/l10n/l10n_utils.dart';
 import '../agent/screen_context.dart';
 import '../agent/screen_context_mixin.dart';
 import '../models/axe_result.dart';
@@ -7,6 +9,7 @@ import '../models/evaluation_result.dart';
 import '../models/history_item.dart';
 import '../providers/dynamic_ui_state.dart';
 import '../services/question_service.dart';
+import '../utils/score_engine.dart';
 import 'ai_report_screen.dart';
 import 'audit_history_screen.dart';
 import 'axis_detail_screen.dart';
@@ -41,13 +44,6 @@ String _scoreStatus(double pct) {
   return 'INCOMPLET';
 }
 
-String _greeting() {
-  final h = DateTime.now().hour;
-  if (h < 12) return 'Bonjour';
-  if (h < 18) return 'Bon après-midi';
-  return 'Bonsoir';
-}
-
 // ─── Chart helpers ─────────────────────────────────────────────────────────────
 
 /// Parse a createdAt string and return a short "dd/MM" label.
@@ -61,10 +57,9 @@ String _shortDate(String raw) {
   return raw.length > 5 ? raw.substring(0, 5) : raw;
 }
 
-/// Convert a HistoryItem score to a 0–100 percentage.
-/// Backend may store the average level (0–4) or a raw point total.
+/// Convert a HistoryItem score to a 0–100 percentage (industrial mapping).
 double _toPct(double score) =>
-    score > 4 ? score.clamp(0.0, 100.0) : (score * 25).clamp(0.0, 100.0);
+    displayPercentFromHistoryScore(score);
 
 // ─── Painter text anchor ───────────────────────────────────────────────────────
 enum _Anchor { right, topCenter, bottomCenter, center }
@@ -177,6 +172,10 @@ class _DashboardScreenState extends State<DashboardScreen>
     super.initState();
     _load();
     registerContext(); // ScreenContextMixin: initial registration
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      debugPrint('[I18N] screen translated -> DashboardScreen');
+    });
   }
 
   void _load() {
@@ -226,13 +225,14 @@ class _DashboardScreenState extends State<DashboardScreen>
     AsyncSnapshot<List<dynamic>> snap,
   ) {
     if (snap.connectionState == ConnectionState.waiting) {
+      final loc = AppLocalizations.of(context)!;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const CircularProgressIndicator(color: _kBlue),
             const SizedBox(height: 16),
-            Text('Chargement…',
+            Text(loc.loading,
                 style: TextStyle(color: _kTextMedium, fontSize: 14)),
           ],
         ),
@@ -355,6 +355,14 @@ class _TopBar extends StatelessWidget {
 
     if (!visible) return const SizedBox.shrink();
 
+    final loc = AppLocalizations.of(context)!;
+    String greetingForHour() {
+      final h = DateTime.now().hour;
+      if (h < 12) return loc.greetingMorning;
+      if (h < 18) return loc.greetingAfternoon;
+      return loc.greetingEvening;
+    }
+
     final name    = (username?.isNotEmpty == true) ? username! : null;
     final initial = name != null ? name[0].toUpperCase() : 'U';
 
@@ -393,11 +401,11 @@ class _TopBar extends StatelessWidget {
                     color: textColor, fontSize: 16, fontWeight: FontWeight.w700,
                   ),
                   child: Text(
-                    name != null ? '${_greeting()}, $name' : 'Tableau de bord',
+                    name != null ? '${greetingForHour()}, $name' : loc.dashboardTitle,
                   ),
                 ),
                 Text(
-                  'Vue d\'ensemble de vos évaluations',
+                  loc.dashboardSubtitle,
                   style: TextStyle(color: _kTextMedium.withAlpha(180), fontSize: 11),
                 ),
               ],
@@ -405,7 +413,7 @@ class _TopBar extends StatelessWidget {
           ),
           IconButton(
             icon: Icon(Icons.refresh_rounded, color: _kTextMedium.withAlpha(160)),
-            tooltip:   'Actualiser',
+            tooltip:   loc.refreshTooltip,
             onPressed: onRefresh,
           ),
         ],
@@ -442,13 +450,15 @@ class _ScoreCard extends StatelessWidget {
 
     if (!visible) return const SizedBox.shrink();
 
+    final loc = AppLocalizations.of(context)!;
+
     return Transform.scale(
       scale: scale,
       child: _GlassCard(
       padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 24),
       child: Column(
         children: [
-          _RingGauge(pct: pct, color: dynColor),
+          _RingGauge(pct: pct, color: dynColor, scoreCaption: loc.scoreGlobalLabel),
           const SizedBox(height: 20),
           AnimatedContainer(
             duration: const Duration(milliseconds: 300),
@@ -467,7 +477,7 @@ class _ScoreCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 9),
                 Text(
-                  status.toUpperCase(),
+                  loc.localizedAuditStatus(status),
                   style: TextStyle(
                     color:        dynColor,
                     fontWeight:   FontWeight.w800,
@@ -488,8 +498,13 @@ class _ScoreCard extends StatelessWidget {
 class _RingGauge extends StatelessWidget {
   final double pct;
   final Color  color;
+  final String scoreCaption;
 
-  const _RingGauge({required this.pct, required this.color});
+  const _RingGauge({
+    required this.pct,
+    required this.color,
+    required this.scoreCaption,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -521,7 +536,7 @@ class _RingGauge extends StatelessWidget {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    'Score global',
+                    scoreCaption,
                     style: TextStyle(
                       fontSize:   11,
                       color:      _kTextMedium.withAlpha(180),
@@ -611,13 +626,14 @@ class _SummaryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Row(
       children: [
-        Expanded(child: _MetricCard(icon: Icons.assignment_rounded,  color: _kBlue,   label: 'Total',   value: '$total')),
+        Expanded(child: _MetricCard(icon: Icons.assignment_rounded,  color: _kBlue,   label: loc.metricTotal,   value: '$total')),
         const SizedBox(width: 10),
-        Expanded(child: _MetricCard(icon: Icons.bar_chart_rounded,   color: _kPurple, label: 'Moyenne', value: '${avgPct.toStringAsFixed(0)}%')),
+        Expanded(child: _MetricCard(icon: Icons.bar_chart_rounded,   color: _kPurple, label: loc.metricAverage, value: '${avgPct.toStringAsFixed(0)}%')),
         const SizedBox(width: 10),
-        Expanded(child: _MetricCard(icon: Icons.emoji_events_rounded, color: _kGreen,  label: 'Meilleur', value: bestPct > 0 ? '${bestPct.toStringAsFixed(0)}%' : '—')),
+        Expanded(child: _MetricCard(icon: Icons.emoji_events_rounded, color: _kGreen,  label: loc.metricBest, value: bestPct > 0 ? '${bestPct.toStringAsFixed(0)}%' : loc.metricDash)),
       ],
     );
   }
@@ -703,6 +719,7 @@ class _LineChartCard extends StatelessWidget {
         : history;
     final values  = items.map((h) => _toPct(h.score)).toList();
     final xLabels = items.map((h) => _shortDate(h.createdAt)).toList();
+    final loc     = AppLocalizations.of(context)!;
 
     return Transform.scale(
       scale: scale,
@@ -714,8 +731,8 @@ class _LineChartCard extends StatelessWidget {
           _ChartHeader(
             icon:     Icons.show_chart_rounded,
             color:    _kBlue,
-            title:    'Évolution des scores',
-            subtitle: '${items.length} évaluation(s)',
+            title:    loc.chartScoreEvolution,
+            subtitle: loc.evaluationsCountShort(items.length),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -899,6 +916,7 @@ class _BarChartCard extends StatelessWidget {
     final values = axes.map((a) => a.percentage).toList();
     final labels = List.generate(axes.length, (i) => '${i + 1}');
     final colors = axes.map((a) => _statusColor(a.status)).toList();
+    final loc    = AppLocalizations.of(context)!;
 
     return _GlassCard(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
@@ -908,8 +926,8 @@ class _BarChartCard extends StatelessWidget {
           _ChartHeader(
             icon:     Icons.bar_chart_rounded,
             color:    _kPurple,
-            title:    'Score par axe',
-            subtitle: '${axes.length} axes audités',
+            title:    loc.chartScorePerAxis,
+            subtitle: loc.axesAuditedCaption(axes.length),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -934,10 +952,10 @@ class _BarChartCard extends StatelessWidget {
           Wrap(
             spacing: 12,
             runSpacing: 4,
-            children: const [
-              _LegendDot(color: _kGreen,  label: 'Excellent  ≥ 75 %'),
-              _LegendDot(color: _kOrange, label: 'Moyen  ≥ 50 %'),
-              _LegendDot(color: _kRed,    label: 'Faible  < 50 %'),
+            children: [
+              _LegendDot(color: _kGreen,  label: loc.legendExcellentThreshold),
+              _LegendDot(color: _kOrange, label: loc.legendMediumThreshold),
+              _LegendDot(color: _kRed,    label: loc.legendWeakThreshold),
             ],
           ),
         ],
@@ -1145,6 +1163,7 @@ class _AxesCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return _GlassCard(
       padding: const EdgeInsets.all(20),
       child: Column(
@@ -1161,12 +1180,12 @@ class _AxesCard extends StatelessWidget {
                 child: const Icon(Icons.list_alt_rounded, color: _kBlue, size: 16),
               ),
               const SizedBox(width: 10),
-              const Text(
-                'Détail par axe',
-                style: TextStyle(color: _kTextDark, fontSize: 15, fontWeight: FontWeight.w700),
+              Text(
+                loc.detailPerAxis,
+                style: const TextStyle(color: _kTextDark, fontSize: 15, fontWeight: FontWeight.w700),
               ),
               const Spacer(),
-              Text('${axes.length} axes',
+              Text(loc.axesCountLabel(axes.length),
                 style: TextStyle(color: _kTextMedium.withAlpha(160), fontSize: 11)),
             ],
           ),
@@ -1206,6 +1225,7 @@ class _AxeRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = _statusColor(axe.status);
+    final loc = AppLocalizations.of(context)!;
 
     return GestureDetector(
       onTap: () => Navigator.of(context).push(
@@ -1239,7 +1259,7 @@ class _AxeRow extends StatelessWidget {
                   borderRadius: BorderRadius.circular(20),
                   border:       Border.all(color: color.withAlpha(70)),
                 ),
-                child: Text(axe.status.toUpperCase(),
+                child: Text(loc.localizedAuditStatus(axe.status),
                   style: TextStyle(
                     color: color, fontSize: 8,
                     fontWeight: FontWeight.w800, letterSpacing: 0.8,
@@ -1282,7 +1302,7 @@ class _AxeRow extends StatelessWidget {
                   )),
               ),
               const SizedBox(width: 6),
-              Text('${(axe.percentage / 25).toStringAsFixed(2)}/4',
+              Text(formatAverageLevelOutOf4(axe.score),
                 style: TextStyle(color: _kTextMedium.withAlpha(160), fontSize: 10)),
             ],
           ),
@@ -1314,6 +1334,7 @@ class _HistoryShortcutCard extends StatelessWidget {
     if (!visible) return const SizedBox.shrink();
 
     final count = history.length;
+    final loc   = AppLocalizations.of(context)!;
 
     return GestureDetector(
       onTap: () => Navigator.of(context).push(
@@ -1351,9 +1372,9 @@ class _HistoryShortcutCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Historique des Audits',
-                    style: TextStyle(
+                  Text(
+                    loc.historyAuditsTitle,
+                    style: const TextStyle(
                       color:      _kTextDark,
                       fontSize:   14,
                       fontWeight: FontWeight.w700,
@@ -1361,9 +1382,7 @@ class _HistoryShortcutCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    count == 0
-                        ? 'Aucune évaluation enregistrée'
-                        : '$count évaluation${count > 1 ? 's' : ''} effectuée${count > 1 ? 's' : ''}',
+                    loc.evaluationsCompletedSummary(count),
                     style: TextStyle(
                       color:    _kTextMedium.withAlpha(180),
                       fontSize: 11,
@@ -1391,6 +1410,7 @@ class _HistoryShortcutCard extends StatelessWidget {
 class _EmptyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return _GlassCard(
       padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 24),
       child: Column(
@@ -1401,16 +1421,16 @@ class _EmptyCard extends StatelessWidget {
             child: const Icon(Icons.assignment_outlined, color: _kBlue, size: 30),
           ),
           const SizedBox(height: 16),
-          const Text(
-            'Aucune évaluation pour l\'instant',
+          Text(
+            loc.emptyEvaluationsTitle,
             textAlign: TextAlign.center,
-            style: TextStyle(
+            style: const TextStyle(
               color: _kTextDark, fontSize: 15, fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 8),
           Text(
-            'Complétez votre première évaluation\npour voir vos résultats ici.',
+            loc.emptyEvaluationsHint,
             textAlign: TextAlign.center,
             style: TextStyle(color: _kTextMedium.withAlpha(180), fontSize: 12, height: 1.5),
           ),
@@ -1432,6 +1452,7 @@ class _ErrorView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -1459,15 +1480,15 @@ class _ErrorView extends StatelessWidget {
                 child: InkWell(
                   onTap:        onRetry,
                   borderRadius: BorderRadius.circular(14),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
-                        SizedBox(width: 8),
-                        Text('Réessayer',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                        const Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
+                        const SizedBox(width: 8),
+                        Text(loc.retry,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                       ],
                     ),
                   ),
@@ -1543,9 +1564,9 @@ class _AIReportCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Rapport IA',
-                    style: TextStyle(
+                  Text(
+                    AppLocalizations.of(context)!.aiReportTitle,
+                    style: const TextStyle(
                       color:      _kTextDark,
                       fontSize:   14,
                       fontWeight: FontWeight.w700,
@@ -1553,7 +1574,7 @@ class _AIReportCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Générer une analyse intelligente de vos audits',
+                    AppLocalizations.of(context)!.aiReportCardSubtitle,
                     style: TextStyle(
                       color:    _kTextMedium.withAlpha(180),
                       fontSize: 11,

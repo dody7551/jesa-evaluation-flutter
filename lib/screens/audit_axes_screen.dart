@@ -1,19 +1,29 @@
+﻿import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:fl_chart/fl_chart.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
+import '../agent/global_agent.dart';
 import '../agent/screen_context.dart';
 import '../agent/screen_context_mixin.dart';
 import '../models/audit_axe.dart';
+import '../models/question_answer.dart';
 import '../providers/dynamic_ui_state.dart';
 import '../models/theme_score.dart';
 import '../services/audit_progress_service.dart';
 import '../services/question_service.dart';
 import '../utils/audit_logic.dart';
+import '../utils/score_engine.dart';
 import '../utils/logout_helper.dart';
 import 'ai_report_screen.dart';
 import 'audit_questions_screen.dart';
 import 'audit_history_screen.dart';
 import 'select_site_screen.dart';
 import 'technician_profile_screen.dart';
+import '../widgets/axis_themes_radar_chart.dart';
+import '../widgets/axis_action_plan_section.dart';
+import '../widgets/industrial_thermometer_widget.dart';
 
 // ── Palette ────────────────────────────────────────────────────────────────────
 const _kPrimary    = Color(0xFF2D7DD2); // soft blue
@@ -41,6 +51,8 @@ enum _AxeStatus { notStarted, inProgress, completed }
 class AuditAxesScreen extends StatefulWidget {
   final String?       username;
   final String        siteName;
+  /// Mine / entity when applicable (optional).
+  final String?       entityName;
 
   /// Non-null when the user is continuing an existing audit.
   final int?          auditId;
@@ -53,6 +65,7 @@ class AuditAxesScreen extends StatefulWidget {
     super.key,
     this.username,
     required this.siteName,
+    this.entityName,
     this.auditId,
     this.initialAnswers,
   });
@@ -71,8 +84,13 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
   String?        _axesError;          // null = pas d'erreur
 
   // ── Réponses globales partagées avec tous les écrans de questions ──────────
-  // Clé = questionId, valeur = score (1-4)
-  final Map<int, int> _globalAnswers = {};
+  // Clé = questionId, valeur = score + commentaire optionnel
+  final Map<int, QuestionAnswer> _globalAnswers = {};
+
+  /// Total questions for the whole audit from GET /audit/questions/grouped metadata only
+  /// ([totalQuestions] / [auditTotalQuestions] or sum of per-axis [declaredQuestionCount]).
+  /// Never derived from a fold of lazy-loaded [AuditAxe.questions.length].
+  int? _auditSessionTotalQuestions;
 
   // Indique qu'une restauration depuis le backend est en cours
   bool _isRestoringProgress = false;
@@ -87,7 +105,9 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
     // the axes list appears, _globalAnswers is already populated and
     // AuditQuestionsScreen receives the correct pre-filled map.
     if (widget.initialAnswers != null && widget.initialAnswers!.isNotEmpty) {
-      _globalAnswers.addAll(widget.initialAnswers!);
+      for (final e in widget.initialAnswers!.entries) {
+        _globalAnswers[e.key] = QuestionAnswer.scoreOnly(e.value);
+      }
       debugPrint(
         '[AuditAxesScreen] initState: ${widget.initialAnswers!.length} réponse(s) '
         'pré-chargées (auditId=${widget.auditId})',
@@ -96,6 +116,51 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
 
     _loadData();
     registerContext(); // ScreenContextMixin: initial registration
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) debugPrint('[I18N] screen translated -> AuditAxesScreen');
+    });
+    if (widget.auditId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_mergeContinueAuditFromLocalPrefs());
+      });
+    }
+  }
+
+  /// Fusionne les [QuestionAnswer] locaux (commentaires) avec les scores issus du backend.
+  Future<void> _mergeContinueAuditFromLocalPrefs() async {
+    if (widget.auditId == null ||
+        widget.initialAnswers == null ||
+        widget.initialAnswers!.isEmpty) {
+      return;
+    }
+    final progress = await AuditProgressService.load();
+    if (progress == null) return;
+    if (progress.username != (widget.username ?? '') ||
+        progress.site != widget.siteName ||
+        (progress.entity ?? '') != (widget.entityName ?? '')) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      for (final e in widget.initialAnswers!.entries) {
+        final qid = e.key;
+        final disk = progress.answers[qid];
+        _globalAnswers[qid] = QuestionAnswer(
+          score: e.value,
+          comment: disk?.comment ?? _globalAnswers[qid]?.comment ?? '',
+          photoPaths: (disk != null && disk.photoPaths.isNotEmpty)
+              ? List<String>.from(disk.photoPaths)
+              : List<String>.from(
+                  _globalAnswers[qid]?.photoPaths ?? const [],
+                ),
+        );
+      }
+      for (final e in progress.answers.entries) {
+        if (!_globalAnswers.containsKey(e.key)) {
+          _globalAnswers[e.key] = e.value;
+        }
+      }
+    });
   }
 
   // ── ScreenContextMixin ────────────────────────────────────────────────────
@@ -103,7 +168,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
   @override
   ScreenContext buildScreenContext() => const ScreenContext(
         screenName:   'AuditAxesScreen',
-        activeCharts: ['miniBarChart'],
+        activeCharts: [],
         widgetDescriptors: [
           WidgetDescriptor(
             id:          'auditAxesTitle',
@@ -146,16 +211,29 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       _axesError   = null;
     });
 
-    // ── 1. Chargement des axes (non-bloquant si erreur) ────────────────────
+    // ── 1. Grouped + préchargement des listes de questions par axe (évite lazy 0 answered) ──
     try {
-      final axes = await _service.fetchGroupedQuestions();
-      debugPrint('[AuditAxesScreen] fetchGroupedQuestions: ${axes.length} axe(s)');
-      if (mounted) {
-        setState(() {
-          _axes        = axes;
-          _axesLoading = false;
-        });
+      final result = await _service.fetchGroupedQuestions();
+      debugPrint(
+        '[AuditAxesScreen] fetchGroupedQuestions: ${result.axes.length} axe(s); '
+        'auditTotalQuestions=${result.auditTotalQuestions}',
+      );
+      final axes = List<AuditAxe>.from(result.axes);
+      await _hydrateEmptyAxisQuestionLists(axes);
+
+      var sessionTotal = result.auditTotalQuestions;
+      if (sessionTotal == null || sessionTotal <= 0) {
+        final sumQuestions = axes.fold<int>(0, (s, a) => s + a.questions.length);
+        if (sumQuestions > 0) sessionTotal = sumQuestions;
       }
+
+      if (!mounted) return;
+      setState(() {
+        _axes                       = axes;
+        _auditSessionTotalQuestions = sessionTotal;
+        _axesLoading                = false;
+      });
+      _logCompletionDebug('after grouped+hydrate');
     } catch (e) {
       debugPrint('Error loading axes: $e');
       if (mounted) {
@@ -164,13 +242,16 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
           _axesLoading = false;
         });
       }
+      return;
     }
 
-    // ── 2. Mode "continuer" — réponses déjà injectées dans initState ───────
-    // On ne lance ni la dialog brouillon local ni la restauration backend
-    // pour éviter d'écraser les réponses pré-chargées.
+    // ── 2. Mode "continuer" (auditId) — scores backend + commentaires locaux prefs
     if (widget.auditId != null) {
-      if (mounted) setState(() => _isRestoringProgress = false);
+      await _mergeContinueAuditFromLocalPrefs();
+      if (mounted) {
+        setState(() => _isRestoringProgress = false);
+        _logCompletionDebug('after mergeContinueAudit');
+      }
       return;
     }
 
@@ -178,6 +259,47 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
     final hadLocal = await _checkAndApplyLocalProgress();
     if (!hadLocal) {
       await _restoreProgress();
+    } else if (mounted) {
+      _logCompletionDebug('after local draft');
+    }
+  }
+
+  /// Remplit [axes][i].questions via GET /audit/questions?axe=… lorsque le grouped
+  /// n’a pas inclus les questions (lazy). Une seule rafraîche UI après [Future.wait].
+  Future<void> _hydrateEmptyAxisQuestionLists(List<AuditAxe> axes) async {
+    final jobs = <Future<void>>[];
+    for (var i = 0; i < axes.length; i++) {
+      if (axes[i].questions.isNotEmpty) continue;
+      final idx = i;
+      jobs.add(() async {
+        try {
+          final loaded =
+              await QuestionService.fetchQuestionsByAxe(axes[idx].nom);
+          axes[idx] = loaded;
+        } catch (e) {
+          debugPrint(
+            '[AuditAxesScreen] hydrate questions for axis "${axes[idx].nom}" failed: $e',
+          );
+        }
+      }());
+    }
+    if (jobs.isEmpty) return;
+    await Future.wait(jobs);
+  }
+
+  void _logCompletionDebug(String phase) {
+    if (!kDebugMode) return;
+    debugPrint(
+      '[COMPLETION_DEBUG] phase=$phase totalAuditQuestions='
+      '${_auditSessionTotalQuestions ?? -1}',
+    );
+    debugPrint('[COMPLETION_DEBUG] globalAnswered=${_globalAnswers.length}');
+    for (final axe in _axes) {
+      final t = _perAxisQuestionTarget(axe);
+      final a = _answeredForAxe(axe);
+      debugPrint(
+        '[COMPLETION_DEBUG] axis="${axe.nom}" total=${t ?? -1} answered=$a',
+      );
     }
   }
 
@@ -195,9 +317,8 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       if (widget.auditId != null &&
           widget.initialAnswers != null &&
           widget.initialAnswers!.isNotEmpty) {
-        // Re-apply pre-filled answers (OS may have cleared memory)
-        debugPrint('[AuditAxesScreen] App reprise (mode continuer) → ré-injection initialAnswers');
-        setState(() => _globalAnswers.addAll(widget.initialAnswers!));
+        debugPrint('[AuditAxesScreen] App reprise (mode continuer) → ré-injection + disque');
+        unawaited(_mergeContinueAuditFromLocalPrefs());
       } else {
         debugPrint('[AuditAxesScreen] App reprise → restauration de la progression');
         _restoreProgress();
@@ -222,14 +343,28 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       if (!mounted) return;
 
       if (response != null && response.hasAnswers) {
-        // Mise à jour des réponses dans un setState dédié pour forcer
-        // le rebuild complet des cartes axes et du bandeau de progression.
+        final local = await AuditProgressService.load();
+        final mergeLocal = local != null &&
+            local.username == (widget.username ?? '') &&
+            local.site == widget.siteName &&
+            (local.entity ?? '') == (widget.entityName ?? '');
+
+        if (!mounted) return;
+
         setState(() {
           _globalAnswers.clear();
-          _globalAnswers.addAll(response.answers);
+          for (final e in response.answers.entries) {
+            final disk = mergeLocal ? local.answers[e.key] : null;
+            _globalAnswers[e.key] = QuestionAnswer(
+              score: e.value,
+              comment: disk?.comment ?? '',
+              photoPaths: List<String>.from(disk?.photoPaths ?? const []),
+            );
+          }
         });
         debugPrint('Restored answers: ${_globalAnswers.length}');
         if (mounted) setState(() => _isRestoringProgress = false);
+        _logCompletionDebug('after restoreProgress');
       } else {
         setState(() => _isRestoringProgress = false);
         debugPrint('No previous evaluation found');
@@ -246,7 +381,9 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       // In "continue" mode, re-apply the initial answers so a network retry
       // does not wipe the pre-filled state.
       if (widget.initialAnswers != null && widget.initialAnswers!.isNotEmpty) {
-        _globalAnswers.addAll(widget.initialAnswers!);
+        for (final e in widget.initialAnswers!.entries) {
+          _globalAnswers[e.key] = QuestionAnswer.scoreOnly(e.value);
+        }
       }
     });
     _loadData();
@@ -261,9 +398,10 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
     final progress = await AuditProgressService.load();
     if (progress == null || progress.isEmpty) return false;
 
-    // Stale data (different user or site) → silently discard
+    // Stale data (different user, site or entity) → silently discard
     if (progress.username != (widget.username ?? '') ||
-        progress.site != widget.siteName) {
+        progress.site != widget.siteName ||
+        (progress.entity ?? '') != (widget.entityName ?? '')) {
       await AuditProgressService.clear();
       return false;
     }
@@ -276,6 +414,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       builder: (_) => _ResumeDialog(
         answerCount: progress.answers.length,
         site:        progress.site,
+        entity:      progress.entity,
         username:    progress.username,
         savedAt:     progress.savedAt,
       ),
@@ -287,6 +426,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
         _globalAnswers.addAll(progress.answers);
       });
       debugPrint('[AuditAxesScreen] Local draft restored: ${progress.answers.length} answers');
+      _logCompletionDebug('after local draft restore');
       return true;
     } else {
       await AuditProgressService.clear();
@@ -300,23 +440,28 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
   int _answeredForAxe(AuditAxe axe) =>
       axe.questions.where((q) => _globalAnswers.containsKey(q.id)).length;
 
+  int? _perAxisQuestionTarget(AuditAxe axe) {
+    return axe.declaredQuestionCount ??
+        (axe.questions.isNotEmpty ? axe.questions.length : null);
+  }
+
   _AxeStatus _statusForAxe(AuditAxe axe) {
     final answered = _answeredForAxe(axe);
     if (answered == 0) return _AxeStatus.notStarted;
-    if (answered == axe.questions.length) return _AxeStatus.completed;
+    final t = _perAxisQuestionTarget(axe);
+    if (t != null && answered >= t) return _AxeStatus.completed;
     return _AxeStatus.inProgress;
   }
 
-  /// Score moyen (1-4) pour les questions répondues de cet axe.
+  /// Pourcentage industriel moyen pour les questions répondues de cet axe.
   /// Retourne null si aucune question n'a été répondue.
-  double? _avgScoreForAxe(AuditAxe axe) {
-    final answered = axe.questions
+  double? _avgIndustrialPercentForAxe(AuditAxe axe) {
+    final levels = axe.questions
         .where((q) => _globalAnswers.containsKey(q.id))
+        .map((q) => _globalAnswers[q.id]!.score)
         .toList();
-    if (answered.isEmpty) return null;
-    final sum = answered.fold<int>(
-        0, (s, q) => s + (_globalAnswers[q.id] ?? 0));
-    return sum / answered.length;
+    if (levels.isEmpty) return null;
+    return averageIndustrialPercentFromLevels(levels);
   }
 
   // ── Construit le contexte complet pour le rapport IA ──────────────────────
@@ -331,26 +476,29 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
   /// (AuditReportRequestDTO on the Spring side).
   Map<String, dynamic> _buildReportContext() {
     // ── Global score across all answered questions ────────────────────────
-    final allAnswered = _globalAnswers.values.toList();
+    final allAnswered = _globalAnswers.values.map((a) => a.score).toList();
     final globalScore = allAnswered.isEmpty
         ? 0.0
         : allAnswered.fold<int>(0, (s, v) => s + v) / allAnswered.length;
-    final pct        = double.parse(((globalScore / 4) * 100).toStringAsFixed(2));
-    final status     = _statusFromPct(pct);
+    final pct    = allAnswered.isEmpty
+        ? 0.0
+        : double.parse(
+            averageIndustrialPercentFromLevels(allAnswered).toStringAsFixed(2));
+    final status = _statusFromPct(pct);
 
     // ── Per-axis breakdown ────────────────────────────────────────────────
     final axesData = <Map<String, dynamic>>[];
     for (final axe in _axes) {
       final axeAnswers = axe.questions
           .where((q) => _globalAnswers.containsKey(q.id))
-          .map((q) => _globalAnswers[q.id]!)
+          .map((q) => _globalAnswers[q.id]!.score)
           .toList();
       if (axeAnswers.isEmpty) continue;
 
       final axeScore = axeAnswers.fold<int>(0, (s, v) => s + v) /
           axeAnswers.length;
       final axePct   = double.parse(
-          ((axeScore / 4) * 100).toStringAsFixed(2));
+          averageIndustrialPercentFromLevels(axeAnswers).toStringAsFixed(2));
 
       axesData.add({
         'axeName':    axe.nom,
@@ -364,6 +512,8 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
     final context = <String, dynamic>{
       'username':    widget.username ?? '',
       'siteName':    widget.siteName,
+      if (widget.entityName != null && widget.entityName!.isNotEmpty)
+        'entityName': widget.entityName,
       'globalScore': double.parse(globalScore.toStringAsFixed(2)),
       'maxScore':    4.0,
       'percentage':  pct,
@@ -383,18 +533,65 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
 
   // ── Radar par axe (bottom sheet) ──────────────────────────────────────────
 
+  /// % industriel moyen des questions de l’axe déjà répondues dans la session (null si aucune).
+  double? _axisIndustrialPercentFromSession(AuditAxe axe) {
+    final levels = <int>[];
+    for (final q in axe.questions) {
+      final a = _globalAnswers[q.id];
+      if (a != null) levels.add(a.score);
+    }
+    if (levels.isEmpty) return null;
+    return averageIndustrialPercentFromLevels(levels);
+  }
+
   /// Opens a modal bottom sheet with the per-axis radar chart fetched from
   /// GET /api/radar/axe?name={axe.nom}.
   void _showAxeRadar(int index, AuditAxe axe) {
+    debugPrint('[DYNAMIC_CHART] popup radar opened');
+
+    final sessionPct = _axisIndustrialPercentFromSession(axe);
+
+    final base = buildScreenContext();
+    kScreenContext.setContext(
+      ScreenContext(
+        screenName: base.screenName,
+        widgetDescriptors: [
+          const WidgetDescriptor(
+            id: 'radarChart',
+            description:
+                'Radar interactif du détail axe (catégories / thèmes) — entièrement '
+                'géré côté Flutter (tap sur une catégorie → panneau diagnostic).',
+            properties: [],
+          ),
+          ...base.widgetDescriptors,
+        ],
+        activeCharts: const ['radarChart'],
+        visibleWidgets: base.visibleWidgets,
+      ),
+    );
+
     showModalBottomSheet(
       context:            context,
       isScrollControlled: true,
       backgroundColor:    Colors.transparent,
-      builder:            (_) => _AxeRadarSheet(
-        axeName: axe.nom,
-        color:   _axeColor(index),
+      builder:            (sheetCtx) => _AxeRadarSheet(
+        hostContext:                    context,
+        auditAxe:                       axe,
+        color:                          _axeColor(index),
+        axisIndustrialPercentFromAudit: sessionPct,
+        globalAnswers:                  _globalAnswers,
+        siteName:                       widget.siteName,
+        entityName:                     widget.entityName,
+        username:                       widget.username,
+        auditId:                        widget.auditId,
+        auditTotalQuestionCount:        _auditSessionTotalQuestions,
+        allAuditAxesForIndustrialRecompute: _axes,
       ),
-    );
+    ).whenComplete(() {
+      if (!mounted) return;
+      debugPrint('[DYNAMIC_CHART] popup radar closed');
+      kScreenContext.setContext(buildScreenContext());
+    });
   }
 
   // ── Navigation vers les questions ──────────────────────────────────────────
@@ -444,11 +641,14 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       context,
       MaterialPageRoute(
         builder: (_) => AuditQuestionsScreen(
-          axe:           effectiveAxe,
-          siteName:      widget.siteName,
-          username:      widget.username,
-          globalAnswers: _globalAnswers, // shared reference
-          auditId:       widget.auditId,
+          axe:                      effectiveAxe,
+          siteName:                 widget.siteName,
+          entityName:               widget.entityName,
+          username:                 widget.username,
+          globalAnswers:            _globalAnswers, // shared reference
+          auditId:                  widget.auditId,
+          auditTotalQuestionCount:  _auditSessionTotalQuestions,
+          allAuditAxesForIndustrialRecompute: _axes,
         ),
       ),
     );
@@ -479,9 +679,11 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
       );
     }
 
-    final totalQ       = _axes.fold(0, (s, a) => s + a.questions.length);
+    final totalQ = _auditSessionTotalQuestions;
     final totalAnswered = _globalAnswers.length;
-    final globalPct    = totalQ == 0 ? 0.0 : totalAnswered / totalQ;
+    final globalPct = (totalQ != null && totalQ > 0)
+        ? (totalAnswered / totalQ).clamp(0.0, 1.0)
+        : 0.0;
 
     return Column(
       children: [
@@ -493,7 +695,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
         // Bandeau progression globale
         _GlobalProgressBanner(
           axesCount:           _axes.length,
-          totalQ:              totalQ,
+          auditTotalQuestions: totalQ,
           answeredQ:           totalAnswered,
           globalPct:           globalPct,
           isRestoringProgress: _isRestoringProgress,
@@ -505,7 +707,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
           Expanded(
             child: Center(
               child: Text(
-                'Aucun axe reçu du serveur.',
+                AppLocalizations.of(context)!.noAxesFromServer,
                 style: TextStyle(color: _kTextMedium),
               ),
             ),
@@ -520,17 +722,17 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
                 final axe      = _axes[i];
                 final color    = _axeColor(i);
                 final answered = _answeredForAxe(axe);
-                final total    = axe.questions.length;
+                final total    = _perAxisQuestionTarget(axe);
                 final status   = _statusForAxe(axe);
-                final avgScore = _avgScoreForAxe(axe);
+                final avgIndustrialPct = _avgIndustrialPercentForAxe(axe);
                 return _AxeCard(
                   axe:           axe,
                   index:         i,
                   color:         color,
                   answeredCount: answered,
-                  totalCount:    total,
+                  axisTotalQuestions: total,
                   status:        status,
-                  avgScore:      avgScore,
+                  avgIndustrialPct: avgIndustrialPct,
                   onTap:         () => _openAxe(axe),
                   onPreview:     () => _showAxeRadar(i, axe),
                 );
@@ -609,7 +811,7 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
                         if (titleVisible) Row(
                           children: [
                             Text(
-                              'Axes d\'audit',
+                              AppLocalizations.of(ctx)!.axesAudit,
                               style: TextStyle(
                                 color:        titleColor,
                                 fontSize:     20,
@@ -620,7 +822,9 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
                             ),
                             if (widget.auditId != null) ...[
                               const SizedBox(width: 8),
-                              Container(
+                              Builder(builder: (sub) {
+                                final cLoc = AppLocalizations.of(sub)!;
+                                return Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 7, vertical: 2),
                                 decoration: BoxDecoration(
@@ -629,16 +833,17 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
                                   border: Border.all(
                                       color: _kBlue.withAlpha(60), width: 1),
                                 ),
-                                child: const Text(
-                                  'Continuer',
-                                  style: TextStyle(
+                                child: Text(
+                                  cLoc.continueLabel,
+                                  style: const TextStyle(
                                     color:      _kBlue,
                                     fontSize:   10,
                                     fontWeight: FontWeight.w700,
                                     letterSpacing: 0.3,
                                   ),
                                 ),
-                              ),
+                              );
+                              }),
                             ],
                           ],
                         ),
@@ -651,7 +856,10 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
                             const SizedBox(width: 3),
                             Flexible(
                               child: Text(
-                                widget.siteName,
+                                widget.entityName != null &&
+                                        widget.entityName!.isNotEmpty
+                                    ? '${widget.siteName} · ${widget.entityName}'
+                                    : widget.siteName,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color:      _kBlue,
@@ -743,14 +951,14 @@ class _AuditAxesScreenState extends State<AuditAxesScreen>
 
 class _GlobalProgressBanner extends StatelessWidget {
   final int    axesCount;
-  final int    totalQ;
+  final int?   auditTotalQuestions;
   final int    answeredQ;
   final double globalPct;
   final bool   isRestoringProgress;
 
   const _GlobalProgressBanner({
     required this.axesCount,
-    required this.totalQ,
+    required this.auditTotalQuestions,
     required this.answeredQ,
     required this.globalPct,
     required this.isRestoringProgress,
@@ -764,7 +972,12 @@ class _GlobalProgressBanner extends StatelessWidget {
     final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
     if (!visible) return const SizedBox.shrink();
 
-    final pctRounded = (globalPct * 100).round();
+    final loc       = AppLocalizations.of(context)!;
+    final hasTotal =
+        auditTotalQuestions != null && auditTotalQuestions! > 0;
+    final pctRounded = hasTotal
+        ? (globalPct * 100).round()
+        : 0;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -791,7 +1004,7 @@ class _GlobalProgressBanner extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Restauration de la progression…',
+                    loc.restoringProgress,
                     style: TextStyle(
                       color: _kPrimary.withAlpha(200),
                       fontSize: 12,
@@ -809,7 +1022,13 @@ class _GlobalProgressBanner extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '$answeredQ / $totalQ questions répondues  •  $pctRounded %',
+                  hasTotal
+                      ? loc.globalProgressQuestions(
+                          answeredQ,
+                          auditTotalQuestions!,
+                          pctRounded,
+                        )
+                      : loc.globalProgressAnswersOnly(answeredQ),
                   style: const TextStyle(
                     color: _kPrimary,
                     fontSize: 13,
@@ -819,7 +1038,7 @@ class _GlobalProgressBanner extends StatelessWidget {
               ),
             ],
           ),
-          if (totalQ > 0) ...[
+          if (hasTotal) ...[
             const SizedBox(height: 8),
             Stack(
               children: [
@@ -856,27 +1075,28 @@ class _AxeCard extends StatelessWidget {
   final int           index;
   final Color         color;
   final int           answeredCount;
-  final int           totalCount;
+  final int?          axisTotalQuestions;
   final _AxeStatus    status;
-  final double?       avgScore;    // score moyen 1-4 ; null si aucune réponse
+  /// Pourcentage industriel moyen (0–100) ; null si aucune réponse.
+  final double?       avgIndustrialPct;
   final VoidCallback  onTap;
-  final VoidCallback? onPreview;   // eye-icon button → axis ResultScreen
+  final VoidCallback? onPreview;   // œil → feuille radar + thermomètre (détail axe)
 
   const _AxeCard({
     required this.axe,
     required this.index,
     required this.color,
     required this.answeredCount,
-    required this.totalCount,
+    required this.axisTotalQuestions,
     required this.status,
     required this.onTap,
-    this.avgScore,
+    this.avgIndustrialPct,
     this.onPreview,
   });
 
   AuditLevel? get _auditLevel {
-    if (avgScore == null) return null;
-    return getLevel(scoreToPct(avgScore!));
+    if (avgIndustrialPct == null) return null;
+    return getLevel(avgIndustrialPct!.clamp(0.0, 100.0));
   }
 
   // Couleur et icône selon le statut
@@ -892,12 +1112,6 @@ class _AxeCard extends StatelessWidget {
         _AxeStatus.notStarted => Icons.radio_button_unchecked_rounded,
       };
 
-  String get _statusLabel => switch (status) {
-        _AxeStatus.completed  => 'Terminé',
-        _AxeStatus.inProgress => 'En cours',
-        _AxeStatus.notStarted => 'Non démarré',
-      };
-
   @override
   Widget build(BuildContext context) {
     // ── Dynamic binding (target: "axisCard") ───────────────────────────────
@@ -907,17 +1121,28 @@ class _AxeCard extends StatelessWidget {
     final cardScale = (dyn['scale'] as num?)?.toDouble() ?? 1.0;
     if (!visible) return const SizedBox.shrink();
 
-    final remaining  = totalCount - answeredCount;
-    final pctAxis    = totalCount == 0
-        ? 0
-        : ((answeredCount / totalCount) * 100).round();
-    final progress   = totalCount == 0 ? 0.0 : answeredCount / totalCount;
+    final hasAxisTotal =
+        axisTotalQuestions != null && axisTotalQuestions! > 0;
+    final t = hasAxisTotal ? axisTotalQuestions! : 0;
+    final remaining =
+        hasAxisTotal ? (t - answeredCount).clamp(0, t) : 0;
+    final pctAxis = hasAxisTotal
+        ? ((answeredCount / t) * 100).round()
+        : 0;
+    final progress =
+        hasAxisTotal ? answeredCount / t : 0.0;
     final isCompleted = status == _AxeStatus.completed;
 
     final defaultBg = isCompleted
         ? const Color(0xFF43A047).withAlpha(14)
         : Colors.white;
     final dynBg = UiPropertyParser.parseColor(dyn['backgroundColor'], defaultBg);
+    final loc = AppLocalizations.of(context)!;
+    final statusText = switch (status) {
+      _AxeStatus.completed => loc.axisStatusCompleted,
+      _AxeStatus.inProgress => loc.axisStatusInProgress,
+      _AxeStatus.notStarted => loc.axisStatusNotStarted,
+    };
 
     return Transform.scale(
       scale: cardScale,
@@ -995,19 +1220,20 @@ class _AxeCard extends StatelessWidget {
                           const SizedBox(height: 4),
                           // Progression texte
                           Text(
-                            '$answeredCount / $totalCount questions'
-                            '  •  $pctAxis %',
+                            hasAxisTotal
+                                ? loc.axisProgressLine(
+                                    answeredCount, t, pctAxis)
+                                : loc.axisProgressNoAxisTotal(answeredCount),
                             style: const TextStyle(
                               color: _kTextMedium,
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          if (remaining > 0) ...[
+                          if (hasAxisTotal && remaining > 0) ...[
                             const SizedBox(height: 2),
                             Text(
-                              '$remaining restante'
-                              '${remaining > 1 ? 's' : ''}',
+                              loc.questionsRemainingCount(remaining),
                               style: TextStyle(
                                 color: _statusColor.withAlpha(180),
                                 fontSize: 11,
@@ -1039,7 +1265,7 @@ class _AxeCard extends StatelessWidget {
                           _AxeInProgressBadge()
                         else
                           Text(
-                            _statusLabel,
+                            statusText,
                             style: TextStyle(
                               color: _statusColor.withAlpha(
                                   status == _AxeStatus.notStarted
@@ -1076,7 +1302,7 @@ class _AxeCard extends StatelessWidget {
                 ),
 
                 // ── Barre de progression par axe ──────────────
-                if (totalCount > 0) ...[
+                if (hasAxisTotal) ...[
                   const SizedBox(height: 10),
                   Stack(
                     children: [
@@ -1132,6 +1358,7 @@ class _AxesWarningBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -1147,7 +1374,7 @@ class _AxesWarningBanner extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Axes non actualisés — affichage de la dernière version connue.',
+              loc.axesStaleWarning,
               style: TextStyle(
                 color: const Color(0xFFFB8C00).withAlpha(220),
                 fontSize: 12,
@@ -1176,6 +1403,7 @@ class _ErrorCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(28),
@@ -1207,8 +1435,8 @@ class _ErrorCard extends StatelessWidget {
                 size: 32, color: Color(0xFFE53935)),
           ),
           const SizedBox(height: 16),
-          const Text(
-            'Impossible de charger les axes',
+          Text(
+            loc.loadAxesErrorTitle,
             style: TextStyle(
                 color: _kTextDark,
                 fontWeight: FontWeight.bold,
@@ -1236,14 +1464,14 @@ class _ErrorCard extends StatelessWidget {
               child: InkWell(
                 onTap: onRetry,
                 borderRadius: BorderRadius.circular(14),
-                child: const Row(
+                child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.refresh_rounded,
+                    const Icon(Icons.refresh_rounded,
                         color: Colors.white, size: 18),
-                    SizedBox(width: 8),
-                    Text('Réessayer',
-                        style: TextStyle(
+                    const SizedBox(width: 8),
+                    Text(loc.retry,
+                        style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w700)),
                   ],
@@ -1273,9 +1501,13 @@ class _AIReportButton extends StatelessWidget {
     final visible  = UiPropertyParser.parseVisibility(dyn['visible'], true);
     final dynBg    = UiPropertyParser.parseColor(
         dyn['backgroundColor'], enabled ? _kPrimary : const Color(0xFFE0EEF8));
-    final dynText  = UiPropertyParser.parseText(
-        dyn['text'],
-        enabled ? '🤖  Générer rapport IA' : '🤖  Répondez d\'abord aux questions');
+    final l10n = AppLocalizations.of(context)!;
+    final dynText = UiPropertyParser.parseText(
+      dyn['text'],
+      enabled
+          ? '🤖  ${l10n.generateReport}'
+          : '🤖  ${l10n.generateReportDisabled}',
+    );
     final dynColor = UiPropertyParser.parseColor(
         dyn['textColor'], enabled ? Colors.white : _kTextMedium);
 
@@ -1417,9 +1649,9 @@ class _AxeInProgressBadgeState extends State<_AxeInProgressBadge>
             ),
           ),
           const SizedBox(width: 4),
-          const Text(
-            'En cours',
-            style: TextStyle(
+          Text(
+            AppLocalizations.of(context)!.inProgressChip,
+            style: const TextStyle(
               color:      orange,
               fontSize:   9,
               fontWeight: FontWeight.w700,
@@ -1436,27 +1668,30 @@ class _AxeInProgressBadgeState extends State<_AxeInProgressBadge>
 class _ResumeDialog extends StatelessWidget {
   final int       answerCount;
   final String    site;
+  final String?   entity;
   final String    username;
   final DateTime? savedAt;
 
   const _ResumeDialog({
     required this.answerCount,
     required this.site,
+    this.entity,
     required this.username,
     required this.savedAt,
   });
 
-  String get _timeAgo {
+  String _timeAgoLabel(AppLocalizations loc) {
     if (savedAt == null) return '';
     final diff = DateTime.now().difference(savedAt!);
-    if (diff.inMinutes < 1)  return 'à l\'instant';
-    if (diff.inMinutes < 60) return 'il y a ${diff.inMinutes} min';
-    if (diff.inHours   < 24) return 'il y a ${diff.inHours} h';
-    return 'il y a ${diff.inDays} j';
+    if (diff.inMinutes < 1)  return loc.relativeTimeJustNow;
+    if (diff.inMinutes < 60) return loc.relativeTimeMinutes(diff.inMinutes);
+    if (diff.inHours   < 24) return loc.relativeTimeHours(diff.inHours);
+    return loc.relativeTimeDays(diff.inDays);
   }
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return AlertDialog(
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -1476,10 +1711,10 @@ class _ResumeDialog extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Audit en cours',
-              style: TextStyle(
+              loc.resumeAuditTitle,
+              style: const TextStyle(
                 color: _kTextDark,
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
@@ -1493,7 +1728,7 @@ class _ResumeDialog extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Vous avez un audit en cours. Voulez-vous continuer ?',
+            loc.resumeAuditPrompt,
             style: TextStyle(
               color: _kTextMedium,
               fontSize: 14,
@@ -1516,6 +1751,14 @@ class _ResumeDialog extends StatelessWidget {
                   label: site,
                   color: _kPrimary,
                 ),
+                if (entity != null && entity!.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  _InfoRow(
+                    icon:  Icons.business_rounded,
+                    label: entity!,
+                    color: _kBlue,
+                  ),
+                ],
                 const SizedBox(height: 6),
                 _InfoRow(
                   icon:  Icons.person_rounded,
@@ -1525,15 +1768,14 @@ class _ResumeDialog extends StatelessWidget {
                 const SizedBox(height: 6),
                 _InfoRow(
                   icon:  Icons.checklist_rounded,
-                  label: '$answerCount réponse${answerCount > 1 ? 's' : ''} '
-                         'sauvegardée${answerCount > 1 ? 's' : ''}',
+                  label: loc.answersSavedCount(answerCount),
                   color: const Color(0xFF43A047),
                 ),
                 if (savedAt != null) ...[
                   const SizedBox(height: 6),
                   _InfoRow(
                     icon:  Icons.access_time_rounded,
-                    label: _timeAgo,
+                    label: _timeAgoLabel(loc),
                     color: const Color(0xFFFB8C00),
                   ),
                 ],
@@ -1546,7 +1788,7 @@ class _ResumeDialog extends StatelessWidget {
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
           child: Text(
-            'Recommencer',
+            loc.resumeRestart,
             style: TextStyle(color: _kTextMedium),
           ),
         ),
@@ -1556,7 +1798,7 @@ class _ResumeDialog extends StatelessWidget {
           ),
           onPressed: () => Navigator.of(context).pop(true),
           icon: const Icon(Icons.play_arrow_rounded, size: 18),
-          label: const Text('Continuer'),
+          label: Text(loc.continueLabel),
         ),
       ],
     );
@@ -1597,23 +1839,64 @@ class _InfoRow extends StatelessWidget {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// _AxeRadarSheet — bottom sheet with per-axis radar chart (fl_chart)
+// _AxeRadarSheet — thermometer + interactive theme radar + diagnostic panel
 // ══════════════════════════════════════════════════════════════════════════════
 
-class _AxeRadarSheet extends StatefulWidget {
-  final String axeName;
-  final Color  color;
+bool _auditQuestionMatchesTheme(
+  AuditQuestion q,
+  String themeNom,
+  String parentAxeNom,
+) {
+  final t = themeNom.trim().toLowerCase();
+  if (t.isEmpty) return false;
+  final sub = q.axe.trim().toLowerCase();
+  final parent = parentAxeNom.trim().toLowerCase();
+  if (sub == t) return true;
+  if (sub.isNotEmpty && sub != parent) {
+    if (sub.contains(t) || t.contains(sub)) return true;
+  }
+  return false;
+}
 
-  const _AxeRadarSheet({required this.axeName, required this.color});
+class _AxeRadarSheet extends StatefulWidget {
+  final BuildContext hostContext;
+  final AuditAxe auditAxe;
+  final Color color;
+  final double? axisIndustrialPercentFromAudit;
+  final Map<int, QuestionAnswer> globalAnswers;
+  final String siteName;
+  final String? entityName;
+  final String? username;
+  final int? auditId;
+  final int? auditTotalQuestionCount;
+  final List<AuditAxe> allAuditAxesForIndustrialRecompute;
+
+  const _AxeRadarSheet({
+    required this.hostContext,
+    required this.auditAxe,
+    required this.color,
+    this.axisIndustrialPercentFromAudit,
+    required this.globalAnswers,
+    required this.siteName,
+    this.entityName,
+    this.username,
+    this.auditId,
+    this.auditTotalQuestionCount,
+    required this.allAuditAxesForIndustrialRecompute,
+  });
 
   @override
   State<_AxeRadarSheet> createState() => _AxeRadarSheetState();
 }
 
 class _AxeRadarSheetState extends State<_AxeRadarSheet> {
-  List<ThemeScore> _themes  = [];
-  bool             _loading = true;
-  String?          _error;
+  List<ThemeScore> _themes = [];
+  bool _loading = true;
+  String? _error;
+  int? _selectedThemeIndex;
+  final ScrollController _sheetScrollController = ScrollController();
+
+  String get _axeTitle => widget.auditAxe.nom;
 
   @override
   void initState() {
@@ -1621,128 +1904,225 @@ class _AxeRadarSheetState extends State<_AxeRadarSheet> {
     _fetch();
   }
 
+  @override
+  void dispose() {
+    _sheetScrollController.dispose();
+    super.dispose();
+  }
+
   Future<void> _fetch() async {
-    setState(() { _loading = true; _error = null; });
+    setState(() {
+      _loading = true;
+      _error = null;
+      _selectedThemeIndex = null;
+    });
     try {
-      final data = await QuestionService.fetchAxeRadar(widget.axeName);
-      if (mounted) setState(() { _themes = data; _loading = false; });
+      final data = await QuestionService.fetchAxeRadar(_axeTitle);
+      if (mounted) {
+        setState(() {
+          _themes = data;
+          _loading = false;
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error   = e.toString().replaceFirst('Exception: ', '');
+          _error = e.toString().replaceFirst('Exception: ', '');
           _loading = false;
         });
       }
     }
   }
 
-  // ── Build ─────────────────────────────────────────────────────────────────
+  double _meanThemeIndustrialPercent(List<ThemeScore> themes) {
+    if (themes.isEmpty) return 0;
+    var sum = 0.0;
+    for (final t in themes) {
+      sum += t.score.clamp(0.0, 100.0);
+    }
+    return sum / themes.length;
+  }
+
+  List<AuditQuestion> _questionsForTheme(ThemeScore theme) {
+    final parent = widget.auditAxe.nom;
+    final matched = widget.auditAxe.questions
+        .where((q) => _auditQuestionMatchesTheme(q, theme.nom, parent))
+        .toList();
+    matched.sort((a, b) {
+      final sa = widget.globalAnswers[a.id]?.score ?? 99;
+      final sb = widget.globalAnswers[b.id]?.score ?? 99;
+      if (sa != sb) return sa.compareTo(sb);
+      return a.id.compareTo(b.id);
+    });
+    return matched;
+  }
+
+  Future<void> _openQuestionnaire({int? focusQuestionId}) async {
+    var axe = widget.auditAxe;
+    if (axe.questions.isEmpty) {
+      try {
+        axe = await QuestionService.fetchQuestionsByAxe(axe.nom);
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(e.toString().replaceFirst('Exception: ', '')),
+              backgroundColor: Colors.red.shade700,
+            ),
+          );
+        }
+        return;
+      }
+    }
+    if (!mounted) return;
+    final host = widget.hostContext;
+    Navigator.of(context).pop();
+    if (!host.mounted) return;
+    await Navigator.of(host).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AuditQuestionsScreen(
+          axe: axe,
+          siteName: widget.siteName,
+          entityName: widget.entityName,
+          username: widget.username,
+          globalAnswers: widget.globalAnswers,
+          auditId: widget.auditId,
+          auditTotalQuestionCount: widget.auditTotalQuestionCount,
+          allAuditAxesForIndustrialRecompute:
+              widget.allAuditAxesForIndustrialRecompute,
+          initialScrollQuestionId: focusQuestionId,
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final screenH = MediaQuery.of(context).size.height;
+    final screenH = MediaQuery.sizeOf(context).height;
+    final keyboardBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final loc = AppLocalizations.of(context)!;
+    final sheetMaxH = math.max(240.0, screenH * 0.88 - keyboardBottom);
 
     return Container(
-      constraints: BoxConstraints(maxHeight: screenH * 0.88),
+      constraints: BoxConstraints(maxHeight: sheetMaxH),
       decoration: const BoxDecoration(
-        color:        Colors.white,
+        color: Colors.white,
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.max,
         children: [
-          // ── Drag handle ──────────────────────────────────────────────
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 12),
-            width: 40, height: 4,
-            decoration: BoxDecoration(
-              color:        _kCardBorder,
-              borderRadius: BorderRadius.circular(2),
+            Container(
+              margin: const EdgeInsets.symmetric(vertical: 12),
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: _kCardBorder,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-          ),
-
-          // ── Header ───────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: Row(
-              children: [
-                Container(
-                  width: 38, height: 38,
-                  decoration: BoxDecoration(
-                    shape:  BoxShape.circle,
-                    color:  widget.color.withAlpha(35),
-                    border: Border.all(color: widget.color.withAlpha(100)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: widget.color.withAlpha(35),
+                      border: Border.all(color: widget.color.withAlpha(100)),
+                    ),
+                    child: Icon(Icons.radar, size: 18, color: widget.color),
                   ),
-                  child: Icon(Icons.radar, size: 18, color: widget.color),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Profil radar',
-                        style: TextStyle(
-                          color:        widget.color,
-                          fontSize:     11,
-                          fontWeight:   FontWeight.w700,
-                          letterSpacing: 0.8,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          loc.axisDiagnosticTitle,
+                          style: TextStyle(
+                            color: widget.color,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.axeName,
-                        maxLines:  2,
-                        overflow:  TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color:      _kTextDark,
-                          fontSize:   13,
-                          fontWeight: FontWeight.w600,
-                          height:     1.25,
+                        const SizedBox(height: 2),
+                        Text(
+                          _axeTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _kTextDark,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                IconButton(
-                  icon: Icon(
-                    Icons.close_rounded,
-                    color: _kTextMedium,
-                    size: 20,
+                  IconButton(
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: _kTextMedium,
+                      size: 20,
+                    ),
+                    onPressed: () => Navigator.pop(context),
                   ),
-                  onPressed: () => Navigator.pop(context),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  controller: _sheetScrollController,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  physics: const ClampingScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    0,
+                    20,
+                    keyboardBottom + 24,
+                  ),
+                  child: _buildContent(loc),
                 ),
-              ],
+              ),
             ),
-          ),
-
-          // ── Scrollable content ────────────────────────────────────────
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 36),
-              child: _buildContent(),
-            ),
-          ),
-        ],
-      ),
-    );
+          ],
+        ),
+      );
   }
 
-  // ── Content states ────────────────────────────────────────────────────────
-
-  Widget _buildContent() {
-    // Loading
+  Widget _buildContent(AppLocalizations loc) {
     if (_loading) {
+      final english = Localizations.localeOf(context).languageCode == 'en';
+      final session = widget.axisIndustrialPercentFromAudit;
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 60),
+        padding: const EdgeInsets.symmetric(vertical: 24),
         child: Column(
           children: [
+            if (session != null) ...[
+              IndustrialThermometerWidget(
+                scorePercent: session.clamp(0.0, 100.0),
+                vertical: true,
+                height: 200,
+                animated: true,
+                english: english,
+                caption: _axeTitle,
+              ),
+              const SizedBox(height: 20),
+            ],
             CircularProgressIndicator(color: widget.color, strokeWidth: 2.5),
             const SizedBox(height: 18),
             Text(
-              'Chargement du radar…',
+              loc.axisDetailRadarLoading,
               style: const TextStyle(
-                color:    _kTextMedium,
+                color: _kTextMedium,
                 fontSize: 13,
               ),
             ),
@@ -1751,7 +2131,6 @@ class _AxeRadarSheetState extends State<_AxeRadarSheet> {
       );
     }
 
-    // Error
     if (_error != null) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 40),
@@ -1759,7 +2138,7 @@ class _AxeRadarSheetState extends State<_AxeRadarSheet> {
           children: [
             Icon(
               Icons.wifi_off_rounded,
-              size:  52,
+              size: 52,
               color: Colors.red.withAlpha(160),
             ),
             const SizedBox(height: 14),
@@ -1767,9 +2146,9 @@ class _AxeRadarSheetState extends State<_AxeRadarSheet> {
               _error!,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                color:    _kTextMedium,
+                color: _kTextMedium,
                 fontSize: 13,
-                height:   1.4,
+                height: 1.4,
               ),
             ),
             const SizedBox(height: 20),
@@ -1781,214 +2160,430 @@ class _AxeRadarSheetState extends State<_AxeRadarSheet> {
                 ),
               ),
               onPressed: _fetch,
-              icon:  const Icon(Icons.refresh_rounded, size: 16),
-              label: const Text('Réessayer'),
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+              label: Text(loc.retry),
+            ),
+            const SizedBox(height: 28),
+            AxisActionPlanSection(
+              axeName: _axeTitle,
+              axisIndustrialPercent:
+                  widget.axisIndustrialPercentFromAudit ?? 0.0,
+              accentColor: widget.color,
             ),
           ],
         ),
       );
     }
 
-    // Empty
     if (_themes.isEmpty) {
+      final session = widget.axisIndustrialPercentFromAudit;
+      final english = Localizations.localeOf(context).languageCode == 'en';
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 48),
+        padding: const EdgeInsets.symmetric(vertical: 24),
         child: Column(
           children: [
+            if (session != null) ...[
+              IndustrialThermometerWidget(
+                scorePercent: session.clamp(0.0, 100.0),
+                vertical: true,
+                height: 220,
+                animated: true,
+                english: english,
+                caption: _axeTitle,
+              ),
+              const SizedBox(height: 20),
+            ],
             Icon(
               Icons.inbox_rounded,
-              size:  52,
+              size: 52,
               color: _kTextMedium.withAlpha(100),
             ),
             const SizedBox(height: 14),
-            const Text(
-              'Aucune donnée disponible\npour cet axe.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color:    _kTextMedium,
-                fontSize: 13,
-                height:   1.4,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    // Need ≥ 3 vertices for a polygon radar
-    if (_themes.length < 3) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 48),
-        child: Column(
-          children: [
-            Icon(Icons.bar_chart_rounded, size: 52, color: widget.color.withAlpha(140)),
-            const SizedBox(height: 14),
             Text(
-              'Pas assez de thèmes (${_themes.length}) pour\nafficher un radar.',
+              loc.axisDetailNoThemeData,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                color:    _kTextMedium,
+                color: _kTextMedium,
                 fontSize: 13,
-                height:   1.4,
+                height: 1.4,
               ),
             ),
-            const SizedBox(height: 20),
-            // Fallback: show as simple bars
-            ..._themes.map((t) => _ThemeLegendRow(
-              theme:    t,
-              color:    widget.color,
-              maxScore: _themes.fold(0.0, (m, x) => x.score > m ? x.score : m),
-            )),
+            const SizedBox(height: 28),
+            AxisActionPlanSection(
+              axeName: _axeTitle,
+              axisIndustrialPercent:
+                  widget.axisIndustrialPercentFromAudit ?? 0.0,
+              accentColor: widget.color,
+            ),
           ],
         ),
       );
     }
 
-    // ── Radar + legend ──────────────────────────────────────────────────────
     final maxScore = _themes.fold(0.0, (m, t) => t.score > m ? t.score : m);
     final scaleMax = maxScore > 0 ? maxScore : 100.0;
+    final themeMean = _meanThemeIndustrialPercent(_themes);
+    final axisPercent =
+        (widget.axisIndustrialPercentFromAudit ?? themeMean).clamp(0.0, 100.0);
+    final english = Localizations.localeOf(context).languageCode == 'en';
+    final n = _themes.length;
+    final radarBox =
+        (MediaQuery.sizeOf(context).width - 40).clamp(260.0, 520.0) * 0.92;
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Radar chart
-        SizedBox(
-          height: 280,
-          child: RadarChart(
-            RadarChartData(
-              radarShape: RadarShape.polygon,
-              tickCount: 1,
-              gridBorderData: const BorderSide(
-                color: Color(0xFFD0DFF0),
-                width: 0.8,
-              ),
-              borderData: FlBorderData(show: false),
-              radarBorderData: const BorderSide(
-                color: Color(0xFFD0DFF0),
-                width: 1,
-              ),
-              tickBorderData: const BorderSide(
-                color: Colors.transparent,
-                width: 0,
-              ),
-              getTitle: (index, angle) {
-                final raw = _themes[index].nom;
-                final label = raw.length > 12
-                    ? '${raw.substring(0, 12).trimRight()}…'
-                    : raw;
-                return RadarChartTitle(text: label, angle: 0);
-              },
-              titleTextStyle: const TextStyle(
-                color:      _kTextDark,
-                fontSize:   9,
-                fontWeight: FontWeight.w600,
-                height:     1.2,
-              ),
-              titlePositionPercentageOffset: 0.22,
-              dataSets: [
-                RadarDataSet(
-                  fillColor:   widget.color.withAlpha(50),
-                  borderColor: widget.color,
-                  borderWidth: 2.5,
-                  entryRadius: 4,
-                  dataEntries: _themes
-                      .map((t) => RadarEntry(value: t.score.clamp(0.0, scaleMax)))
-                      .toList(),
-                ),
-              ],
-            ),
-            swapAnimationDuration: const Duration(milliseconds: 800),
-            swapAnimationCurve:    Curves.easeOutCubic,
-          ),
+        IndustrialThermometerWidget(
+          scorePercent: axisPercent.clamp(0.0, 100.0),
+          vertical: true,
+          height: 200,
+          animated: true,
+          english: english,
+          caption: _axeTitle,
         ),
-
-        const SizedBox(height: 8),
-        const Divider(color: Color(0xFFD0DFF0)),
-        const SizedBox(height: 10),
-
-        // Legend with mini progress bars
-        ..._themes.map((t) => _ThemeLegendRow(
-          theme:    t,
-          color:    widget.color,
-          maxScore: scaleMax,
-        )),
+        const SizedBox(height: 14),
+        if (n >= 3) ...[
+          Center(
+            child: SizedBox(
+              width: radarBox,
+              height: radarBox.clamp(288.0, 392.0),
+              child: AxisThemesRadarChart(
+                themes: _themes,
+                scaleMax: scaleMax,
+                axisAccent: widget.color,
+                selectedIndex: _selectedThemeIndex,
+                onSpokeTapped: (i) => setState(() => _selectedThemeIndex = i),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              loc.axisRadarTapHint,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: _kTextMedium.withAlpha(120),
+                fontSize: 10.5,
+                height: 1.15,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (_selectedThemeIndex != null)
+            _buildThemeDiagnostic(_themes[_selectedThemeIndex!], english, loc)
+          else
+            _buildSelectPrompt(loc),
+        ] else ...[
+          _buildFewThemesRadarFallback(axisPercent, english, loc),
+        ],
+        const SizedBox(height: 24),
+        AxisActionPlanSection(
+          axeName: _axeTitle,
+          axisIndustrialPercent: axisPercent,
+          accentColor: widget.color,
+        ),
       ],
     );
   }
-}
 
-// ── Ligne de légende ─────────────────────────────────────────────────────────
+  /// Questions to highlight when the radar API returns fewer than 3 themes (no polygon).
+  List<AuditQuestion> _weakOrMissingQuestionsForFewThemes() {
+    final all = List<AuditQuestion>.from(widget.auditAxe.questions);
+    final weak = <AuditQuestion>[];
+    for (final q in all) {
+      final a = widget.globalAnswers[q.id];
+      if (a == null || a.score <= 2) weak.add(q);
+    }
+    weak.sort((a, b) {
+      final aa = widget.globalAnswers[a.id];
+      final bb = widget.globalAnswers[b.id];
+      if (aa == null && bb != null) return -1;
+      if (aa != null && bb == null) return 1;
+      final sa = aa?.score ?? 0;
+      final sb = bb?.score ?? 0;
+      if (sa != sb) return sa.compareTo(sb);
+      return a.id.compareTo(b.id);
+    });
+    return weak;
+  }
 
-class _ThemeLegendRow extends StatelessWidget {
-  final ThemeScore theme;
-  final Color      color;
-  final double     maxScore;
+  Widget _buildFewThemesRadarFallback(
+    double axisPercent,
+    bool english,
+    AppLocalizations loc,
+  ) {
+    final tierColor = industrialGaugeColorForPercent(axisPercent);
+    final qs = _weakOrMissingQuestionsForFewThemes();
 
-  const _ThemeLegendRow({
-    required this.theme,
-    required this.color,
-    required this.maxScore,
-  });
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF5F8FD),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _kCardBorder),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.insights_rounded,
+                color: widget.color.withAlpha(210),
+                size: 26,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      loc.axisRadarFallbackMessage,
+                      style: const TextStyle(
+                        color: _kTextDark,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      loc.axisRadarFallbackWeakHeading,
+                      style: TextStyle(
+                        color: tierColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (widget.auditAxe.questions.isEmpty)
+          Text(
+            loc.axisRadarFallbackEmptyAxis,
+            style: const TextStyle(
+              color: _kTextMedium,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          )
+        else if (qs.isEmpty)
+          Text(
+            loc.axisRadarFallbackNoWeak,
+            style: const TextStyle(
+              color: _kTextMedium,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          )
+        else
+          for (final q in qs) _diagnosticQuestionTile(q, english, loc),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: () => _openQuestionnaire(),
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
+            label: Text(loc.axisOpenInQuestionnaire),
+            style: TextButton.styleFrom(foregroundColor: widget.color),
+          ),
+        ),
+      ],
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    final ratio = maxScore > 0
-        ? (theme.score / maxScore).clamp(0.0, 1.0)
-        : 0.0;
+  Widget _buildSelectPrompt(AppLocalizations loc) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5F8FD),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _kCardBorder),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.touch_app_rounded, color: widget.color.withAlpha(200), size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              loc.axisDiagnosticSelectPrompt,
+              style: const TextStyle(
+                color: _kTextMedium,
+                fontSize: 13,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildThemeDiagnostic(
+    ThemeScore theme,
+    bool english,
+    AppLocalizations loc,
+  ) {
+    final qs = _questionsForTheme(theme);
+    final pct = theme.score.clamp(0.0, 100.0);
+    final tierColor = industrialGaugeColorForPercent(pct);
+    final pctLabel = pct % 1 == 0 ? '${pct.round()}' : pct.toStringAsFixed(1);
+
+    return Card(
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: _kCardBorder),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              theme.nom,
+              style: const TextStyle(
+                color: _kTextDark,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '$pctLabel% • ${industrialMaturityLabelFromPercent(pct, english: english, logLabel: false)}',
+              style: TextStyle(
+                color: tierColor,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              onPressed: () => _openQuestionnaire(),
+              icon: Icon(Icons.open_in_new_rounded, size: 18, color: widget.color),
+              label: Text(
+                loc.axisOpenInQuestionnaire,
+                style: TextStyle(
+                  color: widget.color,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                foregroundColor: widget.color,
+                backgroundColor: widget.color.withAlpha(28),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                alignment: Alignment.center,
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (qs.isEmpty)
+              Text(
+                loc.axisDiagnosticNoQuestions,
+                style: const TextStyle(
+                  color: _kTextMedium,
+                  fontSize: 13,
+                  height: 1.35,
+                ),
+              )
+            else
+              for (final q in qs) _diagnosticQuestionTile(q, english, loc),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _diagnosticQuestionTile(
+    AuditQuestion q,
+    bool english,
+    AppLocalizations loc,
+  ) {
+    final ans = widget.globalAnswers[q.id];
+    final levelCol =
+        ans != null ? industrialLevelColor(ans.score) : _kTextMedium;
+    final answerLine = ans != null
+        ? loc.axisAnswerLabel(
+            ans.score,
+            levelLabel(ans.score, english: english),
+          )
+        : loc.axisAnswerNotRecorded;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        children: [
-          Container(
-            width: 8, height: 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color,
-              boxShadow: [BoxShadow(color: color.withAlpha(100), blurRadius: 5)],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
+      child: Material(
+        color: const Color(0xFFF8FAFD),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _openQuestionnaire(focusQuestionId: q.id),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  theme.nom,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color:      _kTextMedium,
-                    fontSize:   12,
-                    fontWeight: FontWeight.w500,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Q${q.id}',
+                        style: TextStyle(
+                          color: levelCol,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        q.question,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _kTextDark,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          height: 1.25,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        answerLine,
+                        style: TextStyle(
+                          color: levelCol,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 4),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
-                  child: LinearProgressIndicator(
-                    value:           ratio,
-                    minHeight:       3,
-                    backgroundColor: const Color(0xFFE0EEF8),
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      color.withAlpha(180),
-                    ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    visualDensity: VisualDensity.compact,
                   ),
+                  onPressed: () => _openQuestionnaire(focusQuestionId: q.id),
+                  child: Text(loc.axisOpenInQuestionnaire),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 12),
-          Text(
-            theme.score % 1 == 0
-                ? theme.score.toInt().toString()
-                : theme.score.toStringAsFixed(1),
-            style: TextStyle(
-              color:      color,
-              fontSize:   13,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/question_service.dart';
+import '../utils/score_engine.dart';
 
 class AdminUsersScreen extends StatefulWidget {
   const AdminUsersScreen({super.key});
@@ -177,11 +178,9 @@ class _TechCard extends StatelessWidget {
     return Colors.red;
   }
 
-  String _levelLabel(double pct) {
-    if (pct >= 90) return 'Excellent';
-    if (pct >= 75) return 'Bon';
-    if (pct >= 50) return 'Moyen';
-    return 'Critique';
+  String _levelLabel(BuildContext context, double pct) {
+    final en = Localizations.localeOf(context).languageCode == 'en';
+    return industrialMaturityLabelFromPercent(pct, english: en);
   }
 
   @override
@@ -250,7 +249,7 @@ class _TechCard extends StatelessWidget {
                             Border.all(color: color.withAlpha(80)),
                       ),
                       child: Text(
-                        _levelLabel(avg),
+                        _levelLabel(context, avg),
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,

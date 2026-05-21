@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
 
 import '../agent/agent_conversation.dart';
 import '../agent/agent_executor.dart';
@@ -25,7 +26,9 @@ const _kPurple     = Color(0xFF7E57C2);
 /// Uses global singletons directly:
 /// - [kConversation]  for message history
 /// - [kScreenContext] for context-aware prompt enrichment
-/// - [kAgentState] + [kDynamicUiState] via [AgentContext]
+/// - [kConversation]  for message history
+/// - [kScreenContext] for context-aware prompt enrichment
+/// - [kAgentState] / [kDynamicUiState] / [kDynamicChartState] via [AgentContext]
 class AgentPanel extends StatefulWidget {
   const AgentPanel({super.key});
 
@@ -82,6 +85,8 @@ class _AgentPanelState extends State<AgentPanel> {
     final prompt = _textCtrl.text.trim();
     if (prompt.isEmpty || kConversation.processing) return;
 
+    final loc = AppLocalizations.of(context)!;
+
     _textCtrl.clear();
     HapticFeedback.lightImpact();
 
@@ -100,14 +105,21 @@ class _AgentPanelState extends State<AgentPanel> {
 
       // Build context for the executor
       final ctx = AgentContext(
-        state:          kAgentState,
-        dynamicUiState: kDynamicUiState,
+        state:             kAgentState,
+        dynamicUiState:    kDynamicUiState,
+        dynamicChartState: kDynamicChartState,
+        screenContext:     kScreenContext.current,
       );
 
       final handled = await AgentExecutor.instance.execute(action, ctx);
 
       // Build human-readable feedback
-      final feedback = _buildFeedback(action.action, handled, action.data);
+      final feedback = _buildFeedback(
+        loc,
+        action.action,
+        handled,
+        action.data,
+      );
 
       kConversation.addMessage(AgentMessage(
         role:          AgentMessageRole.agent,
@@ -127,22 +139,24 @@ class _AgentPanelState extends State<AgentPanel> {
   }
 
   String _buildFeedback(
+    AppLocalizations loc,
     String action,
     bool handled,
     Map<String, dynamic> data,
   ) {
-    if (!handled) return 'Action "$action" non reconnue.';
+    if (!handled) return loc.agentFeedbackUnknown(action);
     switch (action) {
       case 'UPDATE_WIDGET':
         final target = data['target'] as String? ?? '?';
         final props  = (data['properties'] as Map?)?.keys.join(', ') ?? '';
-        return 'Widget "$target" mis à jour ($props).';
+        return loc.agentFeedbackUpdateWidget(target, props);
       case 'CHANGE_CHART':
         final type  = data['chartType'] as String? ?? '?';
         final color = data['color'] as String? ?? '';
-        return 'Graphique changé : $type${color.isNotEmpty ? " ($color)" : ""}.';
+        final colorPart = color.isNotEmpty ? ' ($color)' : '';
+        return loc.agentFeedbackChangeChart(type, colorPart);
       default:
-        return 'Action "$action" exécutée.';
+        return loc.agentFeedbackExecuted(action);
     }
   }
 
@@ -218,12 +232,12 @@ class _AgentPanelState extends State<AgentPanel> {
             ),
           ),
           const SizedBox(width: 10),
-          const Column(
+          Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Assistant IA',
-                style: TextStyle(
+                AppLocalizations.of(context)!.assistantIA,
+                style: const TextStyle(
                   color:      _kTextDark,
                   fontSize:   15,
                   fontWeight: FontWeight.w800,
@@ -231,8 +245,8 @@ class _AgentPanelState extends State<AgentPanel> {
                 ),
               ),
               Text(
-                'Commandez l\'interface en langage naturel',
-                style: TextStyle(
+                AppLocalizations.of(context)!.assistantSubtitle,
+                style: const TextStyle(
                   color:    _kTextMedium,
                   fontSize: 10,
                 ),
@@ -252,8 +266,8 @@ class _AgentPanelState extends State<AgentPanel> {
                   borderRadius: BorderRadius.circular(10),
                   border:       Border.all(color: _kCardBorder),
                 ),
-                child: const Text(
-                  'Effacer',
+                child: Text(
+                  AppLocalizations.of(context)!.clearConversation,
                   style: TextStyle(
                     color:      _kTextMedium,
                     fontSize:   10,

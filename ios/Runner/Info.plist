@@ -45,5 +45,9 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Prendre une photo pour une question d’audit.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choisir une image pour une question d’audit.</string>
 </dict>
 </plist>

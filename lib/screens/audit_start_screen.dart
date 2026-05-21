@@ -1,8 +1,10 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
+
+import '../models/company_site_entry.dart';
 import '../services/question_service.dart';
-import '../models/history_item.dart';
 import 'audit_axes_screen.dart';
 import 'audit_history_screen.dart';
 
@@ -40,9 +42,10 @@ class _AuditStartScreenState extends State<AuditStartScreen>
 
   // ── Données ───────────────────────────────────────────────────────────────
   List<String> _companies    = [];
-  List<String> _sites        = [];
+  List<CompanySiteEntry> _siteEntries = [];
   String?      _selectedCompany;
   String?      _selectedSite;
+  String?      _selectedEntity;
 
   // ── États ─────────────────────────────────────────────────────────────────
   bool    _loadingCompanies = true;
@@ -123,25 +126,57 @@ class _AuditStartScreenState extends State<AuditStartScreen>
     }
   }
 
+  List<String> get _distinctSites {
+    final s = _siteEntries.map((e) => e.site).toSet().toList()..sort();
+    return s;
+  }
+
+  List<String> _entitiesForSite(String? site) {
+    if (site == null || site.isEmpty) return [];
+    return _siteEntries
+        .where((e) => e.site == site)
+        .map((e) => e.entity)
+        .whereType<String>()
+        .where((x) => x.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
   Future<void> _onCompanySelected(String? company) async {
     setState(() {
       _selectedCompany = company;
       _selectedSite    = null;
-      _sites           = [];
+      _selectedEntity  = null;
+      _siteEntries     = [];
     });
     if (company == null) return;
+
+    debugPrint('[ENTITY] selected company: $company');
 
     setState(() => _loadingSites = true);
     try {
       final list = await _service.getSites(company);
       if (!mounted) return;
       setState(() {
-        _sites        = list;
-        _loadingSites = false;
+        _siteEntries    = list;
+        _loadingSites   = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() => _loadingSites = false);
+    }
+  }
+
+  void _onSiteChanged(String? site) {
+    setState(() {
+      _selectedSite   = site;
+      _selectedEntity = null;
+    });
+    if (site != null) {
+      final n = _entitiesForSite(site).length;
+      debugPrint('[ENTITY] selected site: $site');
+      debugPrint('[ENTITY] entities found: $n');
     }
   }
 
@@ -153,6 +188,13 @@ class _AuditStartScreenState extends State<AuditStartScreen>
       _showSnack('Veuillez sélectionner une société.');
       return false;
     }
+    final loc = AppLocalizations.of(context)!;
+    final entities = _entitiesForSite(_selectedSite);
+    if (entities.isNotEmpty &&
+        (_selectedEntity == null || _selectedEntity!.isEmpty)) {
+      _showSnack(loc.selectEntityRequired);
+      return false;
+    }
     return true;
   }
 
@@ -162,14 +204,18 @@ class _AuditStartScreenState extends State<AuditStartScreen>
     if (!_validate()) return;
     final auditor  = _auditorController.text.trim();
     final siteName = _selectedSite ?? _selectedCompany!;
+    final entityForAudit = _entitiesForSite(_selectedSite);
+    final entityName =
+        entityForAudit.isNotEmpty ? _selectedEntity : null;
     _saveAuditorName(auditor);
 
     Navigator.push(
       context,
       _fadeRoute(
         AuditAxesScreen(
-          username: auditor,
-          siteName: siteName,
+          username:   auditor,
+          siteName:   siteName,
+          entityName: entityName,
         ),
       ),
     );
@@ -281,6 +327,7 @@ class _AuditStartScreenState extends State<AuditStartScreen>
   // ── Header ────────────────────────────────────────────────────────────────
 
   Widget _buildHeader() {
+    final loc = AppLocalizations.of(context)!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -330,9 +377,9 @@ class _AuditStartScreenState extends State<AuditStartScreen>
         ),
         const SizedBox(height: 12),
 
-        const Text(
-          'Démarrer\nun audit',
-          style: TextStyle(
+        Text(
+          loc.auditStartHeadline,
+          style: const TextStyle(
             color:       _kTextDark,
             fontSize:    34,
             fontWeight:  FontWeight.w900,
@@ -342,7 +389,7 @@ class _AuditStartScreenState extends State<AuditStartScreen>
         ),
         const SizedBox(height: 8),
         Text(
-          'Sélectionnez votre société et votre site\navant de commencer.',
+          loc.auditStartSubtitle,
           style: TextStyle(
             color:    _kTextMedium.withAlpha(200),
             fontSize: 14,
@@ -356,6 +403,7 @@ class _AuditStartScreenState extends State<AuditStartScreen>
   // ── Carte formulaire ──────────────────────────────────────────────────────
 
   Widget _buildFormCard() {
+    final loc = AppLocalizations.of(context)!;
     return ClipRRect(
       borderRadius: BorderRadius.circular(28),
       child: BackdropFilter(
@@ -382,7 +430,7 @@ class _AuditStartScreenState extends State<AuditStartScreen>
                 // ── Champ nom auditeur ─────────────────────────────
                 _FieldLabel(
                   icon:  Icons.person_rounded,
-                  label: 'Nom de l\'auditeur',
+                  label: loc.fieldAuditorName,
                 ),
                 const SizedBox(height: 8),
                 TextFormField(
@@ -394,12 +442,12 @@ class _AuditStartScreenState extends State<AuditStartScreen>
                     fontWeight: FontWeight.w500,
                   ),
                   decoration: _inputDeco(
-                    hint: 'ex: Jean Dupont',
+                    hint: loc.fieldAuditorHint,
                     icon: Icons.badge_rounded,
                   ),
                   validator: (v) {
                     if (v == null || v.trim().isEmpty) {
-                      return 'Le nom de l\'auditeur est requis';
+                      return loc.fieldAuditorRequired;
                     }
                     return null;
                   },
@@ -409,7 +457,7 @@ class _AuditStartScreenState extends State<AuditStartScreen>
                 // ── Dropdown société ───────────────────────────────
                 _FieldLabel(
                   icon:  Icons.business_rounded,
-                  label: 'Société',
+                  label: loc.fieldCompany,
                 ),
                 const SizedBox(height: 8),
                 _buildCompanyDropdown(),
@@ -419,10 +467,20 @@ class _AuditStartScreenState extends State<AuditStartScreen>
                 if (_selectedCompany != null) ...[
                   _FieldLabel(
                     icon:  Icons.location_on_rounded,
-                    label: 'Site',
+                    label: loc.fieldSite,
                   ),
                   const SizedBox(height: 8),
                   _buildSiteDropdown(),
+                  if (_selectedSite != null &&
+                      _entitiesForSite(_selectedSite).isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    _FieldLabel(
+                      icon:  Icons.business_rounded,
+                      label: loc.fieldEntity,
+                    ),
+                    const SizedBox(height: 8),
+                    _buildEntityDropdown(),
+                  ],
                 ],
               ],
             ),
@@ -433,8 +491,9 @@ class _AuditStartScreenState extends State<AuditStartScreen>
   }
 
   Widget _buildCompanyDropdown() {
+    final loc = AppLocalizations.of(context)!;
     if (_loadingCompanies) {
-      return _DropdownSkeleton(label: 'Chargement des sociétés…');
+      return _DropdownSkeleton(label: loc.loadingCompanies);
     }
     if (_companiesError != null) {
       return _ErrorRetry(
@@ -443,12 +502,12 @@ class _AuditStartScreenState extends State<AuditStartScreen>
       );
     }
     if (_companies.isEmpty) {
-      return _DropdownSkeleton(label: 'Aucune société disponible');
+      return _DropdownSkeleton(label: loc.noCompanyAvailable);
     }
 
     return _StyledDropdown<String>(
       value:       _selectedCompany,
-      hint:        'Sélectionner une société',
+      hint:        loc.hintSelectCompany,
       icon:        Icons.business_rounded,
       items:       _companies,
       onChanged:   _onCompanySelected,
@@ -456,30 +515,46 @@ class _AuditStartScreenState extends State<AuditStartScreen>
   }
 
   Widget _buildSiteDropdown() {
+    final loc = AppLocalizations.of(context)!;
     if (_loadingSites) {
-      return _DropdownSkeleton(label: 'Chargement des sites…');
+      return _DropdownSkeleton(label: loc.loadingSites);
     }
-    if (_sites.isEmpty) {
-      return _DropdownSkeleton(label: 'Aucun site pour cette société');
+    if (_distinctSites.isEmpty) {
+      return _DropdownSkeleton(label: loc.noSitesForCompany);
     }
 
     return _StyledDropdown<String>(
       value:     _selectedSite,
-      hint:      'Sélectionner un site (optionnel)',
+      hint:      loc.hintSelectSiteOptional,
       icon:      Icons.place_rounded,
-      items:     _sites,
-      onChanged: (v) => setState(() => _selectedSite = v),
+      items:     _distinctSites,
+      onChanged: _onSiteChanged,
+    );
+  }
+
+  Widget _buildEntityDropdown() {
+    final loc = AppLocalizations.of(context)!;
+    final items = _entitiesForSite(_selectedSite);
+    if (items.isEmpty) return const SizedBox.shrink();
+
+    return _StyledDropdown<String>(
+      value:     _selectedEntity,
+      hint:      loc.hintSelectEntity,
+      icon:      Icons.domain_rounded,
+      items:     items,
+      onChanged: (v) => setState(() => _selectedEntity = v),
     );
   }
 
   // ── Boutons ───────────────────────────────────────────────────────────────
 
   Widget _buildActionButtons() {
+    final loc = AppLocalizations.of(context)!;
     return Column(
       children: [
         // ── Nouveau audit ────────────────────────────────────────
         _GradientButton(
-          label:   'Nouveau audit',
+          label:   loc.buttonNewAudit,
           icon:    Icons.add_circle_outline_rounded,
           loading: false,
           onTap:   _startNewAudit,
@@ -488,7 +563,7 @@ class _AuditStartScreenState extends State<AuditStartScreen>
 
         // ── Continuer un audit ───────────────────────────────────
         _OutlineButton(
-          label:   'Continuer un audit',
+          label:   loc.buttonContinueAudit,
           icon:    Icons.history_rounded,
           loading: _loadingHistory,
           onTap:   _loadingHistory ? null : _continueAudit,
@@ -664,6 +739,7 @@ class _ErrorRetry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
@@ -683,8 +759,8 @@ class _ErrorRetry extends StatelessWidget {
           ),
           TextButton(
             onPressed: onRetry,
-            child: const Text('Réessayer',
-                style: TextStyle(color: _kPrimary, fontSize: 12)),
+            child: Text(loc.retry,
+                style: const TextStyle(color: _kPrimary, fontSize: 12)),
           ),
         ],
       ),

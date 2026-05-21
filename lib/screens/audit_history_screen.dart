@@ -1,12 +1,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
 
 import '../agent/screen_context.dart';
 import '../agent/screen_context_mixin.dart';
 import '../models/history_item.dart';
 import '../providers/dynamic_ui_state.dart';
+import '../repositories/audit_local_repository.dart';
 import '../services/question_service.dart';
+import '../utils/score_engine.dart';
 import 'audit_axes_screen.dart';
 
 // ── Palette ───────────────────────────────────────────────────────────────────
@@ -27,10 +30,9 @@ Color _statusColor(double score) {
   return _kRed;
 }
 
-String _statusLabel(double score) {
-  if (score >= 80) return 'Excellent';
-  if (score >= 50) return 'Moyen';
-  return 'Faible';
+String _historyStatusLabel(BuildContext context, double displayPct) {
+  final en = Localizations.localeOf(context).languageCode == 'en';
+  return coarseTierLabelFromPercent(displayPct, english: en);
 }
 
 String _formatDate(String raw) {
@@ -51,15 +53,13 @@ String _formatDate(String raw) {
 
 enum _Filter { all, inProgress, completed }
 
-extension _FilterLabel on _Filter {
-  String get label {
-    switch (this) {
-      case _Filter.all:        return 'Tous';
-      case _Filter.inProgress: return 'En cours';
-      case _Filter.completed:  return 'Terminés';
-    }
-  }
+String _filterChipLabel(_Filter f, AppLocalizations loc) => switch (f) {
+      _Filter.all => loc.historyFilterAll,
+      _Filter.inProgress => loc.historyFilterInProgress,
+      _Filter.completed => loc.historyFilterCompleted,
+    };
 
+extension _FilterIcon on _Filter {
   IconData get icon {
     switch (this) {
       case _Filter.all:        return Icons.list_rounded;
@@ -104,29 +104,42 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
   String  _searchQuery  = '';
   _Filter _activeFilter = _Filter.all;
   bool    _loadingAudit = false;
+  bool    _deletingAudit = false;
 
   // Self-fetch state
   List<HistoryItem> _fetchedHistory = [];
+  late List<HistoryItem> _localHistory;
+  final Set<int> _removingIds = {};
   bool   _fetching  = false;
   String? _fetchErr;
 
-  List<HistoryItem> get _allItems =>
-      widget.history.isNotEmpty ? widget.history : _fetchedHistory;
+  List<HistoryItem> get _allItems {
+    final raw = widget.history.isNotEmpty ? _localHistory : _fetchedHistory;
+    return AuditLocalRepository.instance.filterVisible(raw);
+  }
 
   @override
   void initState() {
     super.initState();
+    _localHistory = List<HistoryItem>.from(widget.history);
     _fadeCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
     )..forward();
     _fadeAnim = CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeOut);
 
+    AuditLocalRepository.instance.addListener(_onAuditRepoChanged);
+
     // Self-fetch mode: load history from network if not pre-provided
     if (widget.history.isEmpty && widget.username != null) {
       _fetchUserHistory();
     }
     registerContext(); // ScreenContextMixin: initial registration
+  }
+
+  void _onAuditRepoChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   // ── ScreenContextMixin ────────────────────────────────────────────────────
@@ -157,7 +170,7 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
           ),
           WidgetDescriptor(
             id:          'statusBadge',
-            description: 'Badge de statut coloré (Excellent/Moyen/Faible) sur la carte',
+            description: 'Badge de statut (terminologie industrielle) sur la carte',
             properties:  ['backgroundColor', 'visible'],
           ),
         ],
@@ -180,6 +193,7 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
 
   @override
   void dispose() {
+    AuditLocalRepository.instance.removeListener(_onAuditRepoChanged);
     _fadeCtrl.dispose();
     super.dispose();
   }
@@ -234,6 +248,7 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
                     ? widget.auditorName
                     : widget.username),
             siteName:       item.siteName ?? widget.companyName,
+            entityName:     audit.entityName,
             auditId:        item.id,
             initialAnswers: initialAnswers,
           ),
@@ -273,6 +288,136 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
         margin: const EdgeInsets.all(16),
       ),
     );
+  }
+
+  Future<void> _confirmDeleteAudit(HistoryItem item) async {
+    if (_deletingAudit) return;
+    final loc = AppLocalizations.of(context)!;
+
+    final step1 = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          loc.historyDeleteAuditTitle,
+          style: const TextStyle(
+            color: _kTextDark,
+            fontWeight: FontWeight.w800,
+            fontSize: 17,
+          ),
+        ),
+        content: Text(
+          loc.historyDeleteAuditMessage,
+          style: TextStyle(
+            color: _kTextMedium.withAlpha(220),
+            height: 1.45,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(loc.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: _kRed,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(loc.historyDeleteAuditConfirm),
+          ),
+        ],
+      ),
+    );
+    if (step1 != true || !mounted) return;
+
+    final step2 = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          loc.historyDeleteAuditFinalTitle,
+          style: const TextStyle(
+            color: _kTextDark,
+            fontWeight: FontWeight.w800,
+            fontSize: 17,
+          ),
+        ),
+        content: Text(
+          loc.historyDeleteAuditFinalMessage,
+          style: TextStyle(
+            color: _kTextMedium.withAlpha(220),
+            height: 1.45,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(loc.historyDeleteAuditFinalBack),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: _kRed,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(loc.historyDeleteAuditFinalConfirm),
+          ),
+        ],
+      ),
+    );
+    if (step2 != true || !mounted) return;
+
+    await _performDeleteAudit(item);
+  }
+
+  Future<void> _performDeleteAudit(HistoryItem item) async {
+    final loc = AppLocalizations.of(context)!;
+    final id = item.id;
+
+    setState(() {
+      _deletingAudit = true;
+      if (id != null) _removingIds.add(id);
+    });
+
+    await Future<void>.delayed(const Duration(milliseconds: 280));
+
+    try {
+      await AuditLocalRepository.instance.deleteAudit(
+        item,
+        questionService: _service,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        if (id != null) _removingIds.remove(id);
+        if (widget.history.isNotEmpty) {
+          _localHistory.removeWhere(
+            (i) => AuditLocalRepository.itemKey(i) ==
+                AuditLocalRepository.itemKey(item),
+          );
+        } else {
+          _fetchedHistory.removeWhere(
+            (i) => AuditLocalRepository.itemKey(i) ==
+                AuditLocalRepository.itemKey(item),
+          );
+        }
+      });
+
+      _showSnack(loc.historyAuditDeletedSuccess);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (id != null) _removingIds.remove(id);
+      });
+      _showSnack(
+        'Impossible de supprimer cet audit : '
+        '${e.toString().replaceFirst("Exception: ", "")}',
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _deletingAudit = false);
+    }
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -354,16 +499,36 @@ class _AuditHistoryScreenState extends State<AuditHistoryScreen>
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
                       sliver: SliverList(
                         delegate: SliverChildBuilderDelegate(
-                          (ctx, i) => Padding(
-                            padding: const EdgeInsets.only(bottom: 14),
-                            child: AuditCard(
-                              item:       items[i],
-                              index:      i,
-                              onContinue: () => _continueAudit(items[i]),
-                              onView:     () =>
-                                  _showDetails(ctx, items[i]),
-                            ),
-                          ),
+                          (ctx, i) {
+                            final item = items[i];
+                            final removing = item.id != null &&
+                                _removingIds.contains(item.id);
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 14),
+                              child: AnimatedOpacity(
+                                opacity: removing ? 0.0 : 1.0,
+                                duration: const Duration(milliseconds: 280),
+                                curve: Curves.easeOut,
+                                child: AnimatedSize(
+                                  duration: const Duration(milliseconds: 280),
+                                  curve: Curves.easeOut,
+                                  alignment: Alignment.topCenter,
+                                  child: removing
+                                      ? const SizedBox.shrink()
+                                      : AuditCard(
+                                          item:       item,
+                                          index:      i,
+                                          onContinue: () =>
+                                              _continueAudit(item),
+                                          onView: () =>
+                                              _showDetails(ctx, item),
+                                          onDelete: () =>
+                                              _confirmDeleteAudit(item),
+                                        ),
+                                ),
+                              ),
+                            );
+                          },
                           childCount: items.length,
                         ),
                       ),
@@ -465,6 +630,7 @@ class AuditCard extends StatelessWidget {
   final int          index;
   final VoidCallback onContinue;
   final VoidCallback onView;
+  final VoidCallback onDelete;
 
   const AuditCard({
     super.key,
@@ -472,6 +638,7 @@ class AuditCard extends StatelessWidget {
     required this.index,
     required this.onContinue,
     required this.onView,
+    required this.onDelete,
   });
 
   @override
@@ -487,15 +654,16 @@ class AuditCard extends StatelessWidget {
     final cardScale   = (dynCard['scale'] as num?)?.toDouble() ?? 1.0;
 
     final btnBg    = UiPropertyParser.parseColor(dynBtn['backgroundColor'], _kPrimary);
-    final btnText  = UiPropertyParser.parseText(dynBtn['text'], 'Continuer');
+    final loc = AppLocalizations.of(context)!;
+    final btnText  = UiPropertyParser.parseText(dynBtn['text'], loc.continueLabel);
     final btnColor = UiPropertyParser.parseColor(dynBtn['textColor'], Colors.white);
 
     if (!cardVisible) return const SizedBox.shrink();
 
-    final score      = item.score;
+    final displayPct = displayPercentFromHistoryScore(item.score);
+    final color      = _statusColor(displayPct);
+    final label      = _historyStatusLabel(context, displayPct);
     final completion = item.completionPct;
-    final color      = _statusColor(score);
-    final label      = _statusLabel(score);
     final barVal     = (completion / 100).clamp(0.0, 1.0);
 
     return Transform.scale(
@@ -537,7 +705,7 @@ class AuditCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // Score circle
-                      _ScoreCircle(score: score, color: color),
+                      _ScoreCircle(score: displayPct, color: color),
                       const SizedBox(width: 14),
 
                       // Site + auditor
@@ -598,8 +766,15 @@ class AuditCard extends StatelessWidget {
                         ),
                       ),
 
-                      // Status badge
-                      _StatusBadge(label: label, color: color),
+                      // Delete + status
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          _DeleteAuditBtn(onTap: onDelete),
+                          const SizedBox(height: 6),
+                          _StatusBadge(label: label, color: color),
+                        ],
+                      ),
                     ],
                   ),
 
@@ -695,9 +870,10 @@ class _AuditDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final score  = item.score;
-    final color  = _statusColor(score);
+    final displayPct = displayPercentFromHistoryScore(item.score);
+    final color  = _statusColor(displayPct);
     final compl  = item.completionPct;
+    final loc = AppLocalizations.of(context)!;
 
     return Container(
       margin: const EdgeInsets.only(top: 60),
@@ -771,22 +947,22 @@ class _AuditDetailSheet extends StatelessWidget {
             child: Row(
               children: [
                 _DetailStat(
-                  label: 'Score',
-                  value: '${score.round()}%',
+                  label: loc.historyDetailScore,
+                  value: '${displayPct.round()}%',
                   color: color,
                   icon:  Icons.auto_graph_rounded,
                 ),
                 const SizedBox(width: 12),
                 _DetailStat(
-                  label: 'Complétion',
+                  label: loc.historyDetailCompletion,
                   value: '${compl.round()}%',
                   color: _kPrimary,
                   icon:  Icons.checklist_rounded,
                 ),
                 const SizedBox(width: 12),
                 _DetailStat(
-                  label: 'Niveau',
-                  value: _statusLabel(score),
+                  label: loc.resultStatLevel,
+                  value: _historyStatusLabel(context, displayPct),
                   color: color,
                   icon:  Icons.star_rounded,
                 ),
@@ -872,6 +1048,7 @@ class _FilterRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return SizedBox(
       height: 38,
       child: ListView(
@@ -918,7 +1095,7 @@ class _FilterRow extends StatelessWidget {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      f.label,
+                      _filterChipLabel(f, loc),
                       style: TextStyle(
                         color:      isActive ? Colors.white : _kTextMedium,
                         fontSize:   12,
@@ -1034,6 +1211,37 @@ class _CirclePainter extends CustomPainter {
   @override
   bool shouldRepaint(_CirclePainter old) =>
       old.ratio != ratio || old.color != color;
+}
+
+class _DeleteAuditBtn extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _DeleteAuditBtn({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color:        _kRed.withAlpha(14),
+            borderRadius: BorderRadius.circular(10),
+            border:       Border.all(color: _kRed.withAlpha(70)),
+          ),
+          child: Icon(
+            Icons.delete_outline_rounded,
+            size:  18,
+            color: _kRed.withAlpha(210),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _StatusBadge extends StatelessWidget {
@@ -1363,7 +1571,8 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isSearching = query.isNotEmpty;
+    final loc = AppLocalizations.of(context)!;
+    final isSearching = query.isNotEmpty || hasSearch;
 
     return Center(
       child: Padding(
@@ -1382,7 +1591,7 @@ class _EmptyState extends StatelessWidget {
               child: Icon(
                 isSearching
                     ? Icons.search_off_rounded
-                    : Icons.assignment_outlined,
+                    : Icons.history_rounded,
                 size:  38,
                 color: _kTextMedium.withAlpha(160),
               ),
@@ -1391,7 +1600,7 @@ class _EmptyState extends StatelessWidget {
             Text(
               isSearching
                   ? 'Aucun résultat trouvé'
-                  : 'Aucun audit pour le moment',
+                  : loc.historyEmptySavedTitle,
               style: const TextStyle(
                 color:      _kTextDark,
                 fontSize:   16,
@@ -1403,7 +1612,7 @@ class _EmptyState extends StatelessWidget {
             Text(
               isSearching
                   ? 'Essayez d\'autres mots-clés ou réinitialisez les filtres.'
-                  : 'Commencez un audit pour voir vos résultats ici.',
+                  : loc.historyEmptySavedHint,
               style: TextStyle(
                 color:    _kTextMedium.withAlpha(180),
                 fontSize: 13,

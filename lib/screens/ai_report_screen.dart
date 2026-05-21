@@ -1,10 +1,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
+
 import '../agent/screen_context.dart';
 import '../agent/screen_context_mixin.dart';
 import '../models/ai_report.dart';
 import '../providers/agent_state.dart';
+import '../providers/dynamic_chart_state.dart';
 import '../providers/dynamic_ui_state.dart';
 import '../services/question_service.dart';
 
@@ -38,43 +41,43 @@ class _SectionDef {
   });
 }
 
-const _kSections = [
-  _SectionDef(
-    key:     'resume',
-    title:   'Résumé',
-    icon:    Icons.auto_awesome_rounded,
-    color:   _kCyan,
-    extract: _resume,
-  ),
-  _SectionDef(
-    key:     'forts',
-    title:   'Points forts',
-    icon:    Icons.check_circle_rounded,
-    color:   _kGreen,
-    extract: _forts,
-  ),
-  _SectionDef(
-    key:     'faibles',
-    title:   'Points faibles',
-    icon:    Icons.warning_rounded,
-    color:   _kOrange,
-    extract: _faibles,
-  ),
-  _SectionDef(
-    key:     'reco',
-    title:   'Recommandations',
-    icon:    Icons.lightbulb_rounded,
-    color:   _kYellow,
-    extract: _recommandations,
-  ),
-  _SectionDef(
-    key:     'conclusion',
-    title:   'Conclusion',
-    icon:    Icons.flag_rounded,
-    color:   _kPurple,
-    extract: _conclusion,
-  ),
-];
+List<_SectionDef> _reportSections(AppLocalizations l10n) => [
+      _SectionDef(
+        key:     'resume',
+        title:   l10n.summary,
+        icon:    Icons.auto_awesome_rounded,
+        color:   _kCyan,
+        extract: _resume,
+      ),
+      _SectionDef(
+        key:     'forts',
+        title:   l10n.strengths,
+        icon:    Icons.check_circle_rounded,
+        color:   _kGreen,
+        extract: _forts,
+      ),
+      _SectionDef(
+        key:     'faibles',
+        title:   l10n.weaknesses,
+        icon:    Icons.warning_rounded,
+        color:   _kOrange,
+        extract: _faibles,
+      ),
+      _SectionDef(
+        key:     'reco',
+        title:   l10n.recommendations,
+        icon:    Icons.lightbulb_rounded,
+        color:   _kYellow,
+        extract: _recommandations,
+      ),
+      _SectionDef(
+        key:     'conclusion',
+        title:   l10n.conclusion,
+        icon:    Icons.flag_rounded,
+        color:   _kPurple,
+        extract: _conclusion,
+      ),
+    ];
 
 // Static helpers needed because const lambdas aren't allowed in Dart.
 String _resume(AiReport r)          => r.resume;
@@ -115,7 +118,7 @@ class _AIReportScreenState extends State<AIReportScreen>
   @override
   ScreenContext buildScreenContext() => const ScreenContext(
         screenName:   'AIReportScreen',
-        activeCharts: ['radarChart'],
+        activeCharts: ['aiReportRadarChart'],
         widgetDescriptors: [
           WidgetDescriptor(
             id:          'generateReportButton',
@@ -123,9 +126,10 @@ class _AIReportScreenState extends State<AIReportScreen>
             properties:  ['backgroundColor', 'textColor', 'borderRadius', 'visible', 'text'],
           ),
           WidgetDescriptor(
-            id:          'radarChart',
-            description: 'Graphique interactif (radar/barres/courbe/camembert) — '
-                'utilise CHANGE_CHART pour changer le type, UPDATE_WIDGET pour les propriétés visuelles',
+            id:          'aiReportRadarChart',
+            description: 'Grand graphique « Profil radar par axe » / visualisation (radar/barres/courbe/camembert) '
+                '— CHANGE_CHART avec target « aiReportRadarChart » ou target omis tant que cet écran est actif '
+                '; UPDATE_WIDGET pour visible, scale, fond, rayon',
             properties:  ['visible', 'scale', 'backgroundColor', 'borderRadius'],
           ),
           WidgetDescriptor(
@@ -249,10 +253,10 @@ class _AIReportScreenState extends State<AIReportScreen>
             ),
             onPressed: () => Navigator.maybePop(context),
           ),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Rapport IA',
-              style: TextStyle(
+              AppLocalizations.of(context)!.aiReportTitle,
+              style: const TextStyle(
                 color:        _kTextDark,
                 fontSize:     18,
                 fontWeight:   FontWeight.w700,
@@ -273,8 +277,8 @@ class _AIReportScreenState extends State<AIReportScreen>
               children: [
                 const Icon(Icons.smart_toy_rounded, color: _kPurple, size: 13),
                 const SizedBox(width: 5),
-                const Text(
-                  'IA',
+                Text(
+                  AppLocalizations.of(context)!.appBrandShort,
                   style: TextStyle(
                     color:      _kPurple,
                     fontSize:   11,
@@ -327,9 +331,9 @@ class _AIReportScreenState extends State<AIReportScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Analyse intelligente',
-                  style: TextStyle(
+                Text(
+                  AppLocalizations.of(context)!.aiHeroTitle,
+                  style: const TextStyle(
                     color:      _kTextDark,
                     fontSize:   15,
                     fontWeight: FontWeight.w700,
@@ -337,8 +341,8 @@ class _AIReportScreenState extends State<AIReportScreen>
                   ),
                 ),
                 const SizedBox(height: 4),
-                const Text(
-                  'Génération d\'un rapport complet basé\nsur vos données d\'audit.',
+                Text(
+                  AppLocalizations.of(context)!.aiHeroSubtitle,
                   style: TextStyle(
                     color:    _kTextMedium,
                     fontSize: 12,
@@ -382,8 +386,8 @@ class _AIReportScreenState extends State<AIReportScreen>
           children: [
             const Icon(Icons.inbox_rounded, color: _kTextMedium, size: 48),
             const SizedBox(height: 12),
-            const Text(
-              'Le rapport généré ne contient\naucune donnée.',
+            Text(
+              AppLocalizations.of(context)!.aiEmptyReport,
               textAlign: TextAlign.center,
               style: TextStyle(
                 color:    _kTextMedium,
@@ -396,18 +400,21 @@ class _AIReportScreenState extends State<AIReportScreen>
       );
     }
 
+    final l10n = AppLocalizations.of(context)!;
+    final sections = _reportSections(l10n);
+
     // Report sections with staggered fade-in
     return Column(
       children: [
-        for (var i = 0; i < _kSections.length; i++) ...[
+        for (var i = 0; i < sections.length; i++) ...[
           _FadeInSection(
             delay: Duration(milliseconds: 80 * i),
             child: _SectionCard(
-              def:  _kSections[i],
-              text: _kSections[i].extract(_report!),
+              def:  sections[i],
+              text: sections[i].extract(_report!),
             ),
           ),
-          if (i < _kSections.length - 1) const SizedBox(height: 14),
+          if (i < sections.length - 1) const SizedBox(height: 14),
         ],
       ],
     );
@@ -528,8 +535,8 @@ class _SectionCardState extends State<_SectionCard> {
                 firstChild: empty
                     ? Padding(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                        child: const Text(
-                          'Aucun contenu disponible pour cette section.',
+                        child: Text(
+                          AppLocalizations.of(context)!.aiSectionEmpty,
                           style: TextStyle(
                             color:    _kTextMedium,
                             fontSize: 12,
@@ -839,6 +846,7 @@ class _ErrorCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return _GlassCard(
       child: Column(
         children: [
@@ -852,9 +860,9 @@ class _ErrorCard extends StatelessWidget {
                 color: Color(0xFFEF4444), size: 28),
           ),
           const SizedBox(height: 14),
-          const Text(
-            'Erreur de génération',
-            style: TextStyle(
+          Text(
+            loc.aiGenerationError,
+            style: const TextStyle(
               color:      _kTextDark,
               fontSize:   15,
               fontWeight: FontWeight.w700,
@@ -882,8 +890,8 @@ class _ErrorCard extends StatelessWidget {
             ),
             onPressed: onRetry,
             icon:  const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('Réessayer',
-                style: TextStyle(fontWeight: FontWeight.w700)),
+            label: Text(loc.retry,
+                style: const TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -1039,22 +1047,25 @@ class _GlassCard extends StatelessWidget {
 // _AgentChartSection
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Reactive section that shows/hides a chart based on [AgentState].
+/// Reactive section keyed by [`aiReportRadarChart`] in [DynamicChartState].
 ///
-/// Rebuilds automatically when [AgentScope] notifies (e.g. after a
-/// CHANGE_CHART action). Pass [reportContext] so the chart can read axes data.
+/// Reads container props from UPDATE_WIDGET [`aiReportRadarChart`].
+/// Rebuilds when [DynamicChartScope] notifies (CHANGE_CHART).
 class _AgentChartSection extends StatelessWidget {
+  static const String _chartId = 'aiReportRadarChart';
+
   final Map<String, dynamic> reportContext;
 
   const _AgentChartSection({required this.reportContext});
 
   @override
   Widget build(BuildContext context) {
-    final state = AgentScope.of(context);     // chart type / color (CHANGE_CHART)
-    final dyn   = DynamicUiScope.of(context)  // generic props (UPDATE_WIDGET)
-        .getWidgetState('radarChart');
+    final dynCharts = DynamicChartScope.of(context);
+    debugPrint('[DYNAMIC_CHART] rebuild $_chartId');
 
-    debugPrint('[DYNAMIC_UI] radarChart rebuild — props=$dyn');
+    final dyn   = DynamicUiScope.of(context).getWidgetState(_chartId);
+
+    debugPrint('[DYNAMIC_UI] $_chartId rebuild — props=$dyn');
 
     // Dynamic properties (fallback to defaults)
     final visible = UiPropertyParser.parseVisibility(dyn['visible'], true);
@@ -1063,7 +1074,14 @@ class _AgentChartSection extends StatelessWidget {
         dyn['backgroundColor'], Colors.white);
     final radius  = UiPropertyParser.parseRadius(dyn['borderRadius'], 20.0);
 
-    if (!visible || !state.hasChart) return const SizedBox.shrink();
+    final chartType = dynCharts.chartTypeFor(_chartId);
+    final accent    = dynCharts.chartColorFor(_chartId);
+
+    if (!visible || !dynCharts.isRenderable(_chartId)) {
+      return const SizedBox.shrink();
+    }
+
+    debugPrint('[DYNAMIC_CHART] rendering ${_chartTypeLabel(chartType)}');
 
     return Transform.scale(
       scale: scale,
@@ -1090,13 +1108,13 @@ class _AgentChartSection extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Accent bar (uses agent color)
+            // Accent bar (uses agent colour)
             Container(
               height: 4,
               decoration: BoxDecoration(
                 gradient: LinearGradient(colors: [
-                  state.chartColor.withAlpha(140),
-                  state.chartColor,
+                  accent.withAlpha(140),
+                  accent,
                 ]),
                 borderRadius: const BorderRadius.vertical(
                     top: Radius.circular(20)),
@@ -1114,19 +1132,19 @@ class _AgentChartSection extends StatelessWidget {
                         width: 28, height: 28,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: state.chartColor.withAlpha(20),
+                          color: accent.withAlpha(20),
                           border: Border.all(
-                              color: state.chartColor.withAlpha(60)),
+                              color: accent.withAlpha(60)),
                         ),
                         child: Icon(
-                          _chartIcon(state.chartType),
+                          _chartIcon(chartType),
                           size:  13,
-                          color: state.chartColor,
+                          color: accent,
                         ),
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        'Visualisation — ${state.chartType.label}',
+                        'Visualisation — ${chartType.label}',
                         style: const TextStyle(
                           color:      _kTextDark,
                           fontSize:   13,
@@ -1140,15 +1158,15 @@ class _AgentChartSection extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: state.chartColor.withAlpha(18),
+                          color: accent.withAlpha(18),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                              color: state.chartColor.withAlpha(60)),
+                              color: accent.withAlpha(60)),
                         ),
                         child: Text(
                           'Agent IA',
                           style: TextStyle(
-                            color:      state.chartColor,
+                            color:      accent,
                             fontSize:   9,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 0.3,
@@ -1160,7 +1178,7 @@ class _AgentChartSection extends StatelessWidget {
                   const SizedBox(height: 16),
 
                   // Chart
-                  _buildChart(state),
+                  _buildChart(chartType, accent, reportContext),
                 ],
               ),
             ),
@@ -1171,33 +1189,44 @@ class _AgentChartSection extends StatelessWidget {
     ); // Transform.scale
   }
 
-  Widget _buildChart(AgentState state) {
-    debugPrint('[DYNAMIC_CHART] rendering mainChart as ${state.chartType.name}');
-    switch (state.chartType) {
+  Widget _buildChart(
+    ChartType type,
+    Color accent,
+    Map<String, dynamic> reportCtx,
+  ) {
+    switch (type) {
       case ChartType.radar:
         return _AgentRadarChart(
-          reportContext: reportContext,
-          color:         state.chartColor,
+          reportContext: reportCtx,
+          color:         accent,
         );
       case ChartType.bar:
         return _AgentBarChart(
-          reportContext: reportContext,
-          color:         state.chartColor,
+          reportContext: reportCtx,
+          color:         accent,
         );
       case ChartType.line:
         return _AgentLineChart(
-          reportContext: reportContext,
-          color:         state.chartColor,
+          reportContext: reportCtx,
+          color:         accent,
         );
       case ChartType.pie:
         return _AgentPieChart(
-          reportContext: reportContext,
-          color:         state.chartColor,
+          reportContext: reportCtx,
+          color:         accent,
         );
       case ChartType.none:
         return const SizedBox.shrink();
     }
   }
+
+  String _chartTypeLabel(ChartType type) => switch (type) {
+    ChartType.radar => 'RadarChart',
+    ChartType.bar   => 'BarChart',
+    ChartType.line  => 'LineChart',
+    ChartType.pie   => 'PieChart',
+    ChartType.none  => 'none',
+  };
 
   IconData _chartIcon(ChartType type) => switch (type) {
     ChartType.radar => Icons.radar_rounded,

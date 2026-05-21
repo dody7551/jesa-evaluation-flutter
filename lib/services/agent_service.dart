@@ -139,7 +139,11 @@ class AgentService {
     sb.writeln();
     sb.writeln('Actions supportées:');
     sb.writeln('  UPDATE_WIDGET: {"action":"UPDATE_WIDGET","success":true,"data":{"target":"<widgetId>","properties":{"<prop>":"<valeur>"}}}');
-    sb.writeln('  CHANGE_CHART:  {"action":"CHANGE_CHART","success":true,"data":{"chartType":"RADAR|BAR|LINE|PIE","color":"<couleur>"}}');
+    sb.writeln('  CHANGE_CHART:  {"action":"CHANGE_CHART","success":true,"data":{"target":"<chartId optionnel>","chartType":"RADAR|BAR|LINE|PIE","color":"<couleur optionnel>"}}');
+    sb.writeln('  chartId doit être parmi les "Graphiques actifs" ci-dessus '
+        '(radarChart = popup 👁️ ; aiReportRadarChart = rapport IA ; '
+        'auditSummaryRadarChart = synthèse « Profil radar par axe » après audit). '
+        'Si "target" est omis ou "mainChart", le premier graphique actif est utilisé.');
 
     // ── Chart vocabulary block (only when charts are active on screen) ────
     if (ctx.activeCharts.isNotEmpty) {
@@ -166,17 +170,32 @@ class AgentService {
     sb.writeln('"cache la carte de score"');
     sb.writeln('→ {"action":"UPDATE_WIDGET","success":true,"data":{"target":"scoreCard","properties":{"visible":false}}}');
     sb.writeln();
-    sb.writeln('"agrandis le radar"');
-    sb.writeln('→ {"action":"UPDATE_WIDGET","success":true,"data":{"target":"radarChart","properties":{"scale":1.3}}}');
+    sb.writeln('"agrandis le graphique du rapport IA"');
+    sb.writeln('→ {"action":"UPDATE_WIDGET","success":true,"data":{"target":"aiReportRadarChart","properties":{"scale":1.3}}}');
+    sb.writeln();
+    sb.writeln('"agrandis le graphe du popup détail axe"');
+    sb.writeln('→ {"action":"UPDATE_WIDGET","success":true,"data":{"target":"radarChart","properties":{"scale":1.15}}}');
+    sb.writeln();
+    sb.writeln('"dans le popup détail axe, mets ce radar en camembert"');
+    sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"chartType":"PIE"}}');
+    sb.writeln();
+    sb.writeln('"dans le popup détail axe, cible explicite"');
+    sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"target":"radarChart","chartType":"BAR"}}');
     sb.writeln();
     sb.writeln('"transforme ce graphe araignée en barre"');
     sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"chartType":"BAR"}}');
+    sb.writeln();
+    sb.writeln('"sur le rapport IA, camembert vert"');
+    sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"target":"aiReportRadarChart","chartType":"PIE","color":"green"}}');
     sb.writeln();
     sb.writeln('"affiche un camembert vert"');
     sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"chartType":"PIE","color":"green"}}');
     sb.writeln();
     sb.writeln('"mets le graphique en courbe bleue"');
     sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"chartType":"LINE","color":"blue"}}');
+    sb.writeln();
+    sb.writeln('"sur l\'écran résultat synthèse, mets le profil radar en camembert"');
+    sb.writeln('→ {"action":"CHANGE_CHART","success":true,"data":{"target":"auditSummaryRadarChart","chartType":"PIE"}}');
 
     // ── User command block ────────────────────────────────────────────────
     sb.writeln();

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../providers/agent_state.dart';
+import '../providers/dynamic_chart_state.dart';
 import '../providers/dynamic_ui_state.dart';
 import 'agent_conversation.dart';
 import 'screen_context.dart';
@@ -17,13 +18,16 @@ final GlobalKey<NavigatorState> kNavigatorKey = GlobalKey<NavigatorState>();
 // Global singletons  (lazy — created on first access)
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Agent UI state shared across the entire app (chart type / color).
+/// Agent UI state shared across the entire app (last action / errors).
 /// Provided via [AgentScope] in [GlobalAgentOverlay].
 final AgentState kAgentState = AgentState();
 
 /// Generic dynamic-UI engine (widget property overrides).
 /// Provided via [DynamicUiScope] in [GlobalAgentOverlay].
 final DynamicUiState kDynamicUiState = DynamicUiState();
+
+/// Per-id chart type / colour for CHANGE_CHART.
+final DynamicChartState kDynamicChartState = DynamicChartState();
 
 /// Current screen registration — updated by each screen in initState.
 /// Provided via [ScreenContextScope] in [GlobalAgentOverlay].

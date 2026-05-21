@@ -3,7 +3,10 @@ import 'package:flutter/material.dart' show Color;
 
 import '../models/agent_action.dart';
 import '../providers/agent_state.dart';
+import '../providers/dynamic_chart_state.dart';
 import '../providers/dynamic_ui_state.dart';
+
+import 'screen_context.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
 // AgentContext
@@ -14,16 +17,23 @@ import '../providers/dynamic_ui_state.dart';
 /// Contains all mutable state the handler may need.
 /// Add new fields here (e.g. navigator) without changing handler signatures.
 class AgentContext {
-  /// Chart / agent-driven reactive state.
+  /// Legacy agent shell (last action / errors).
   final AgentState state;
 
   /// Generic dynamic-UI engine (widget property overrides).
-  /// Null when [DynamicUiScope] is not present in the tree.
   final DynamicUiState? dynamicUiState;
+
+  /// Per-id chart type / colour (CHANGE_CHART).
+  final DynamicChartState? dynamicChartState;
+
+  /// Resolves default chart id when payload omits `target` or sends `mainChart`.
+  final ScreenContext screenContext;
 
   const AgentContext({
     required this.state,
     this.dynamicUiState,
+    this.dynamicChartState,
+    this.screenContext = const ScreenContext(screenName: 'unknown'),
   });
 }
 
@@ -119,9 +129,9 @@ class AgentExecutor {
 //
 // Payload shape:
 //   {
-//     "target":    "mainChart",                              // optional
+//     "target":    "radarChart" | "aiReportRadarChart" | "auditSummaryRadarChart" | …
 //     "chartType": "RADAR" | "BAR" | "LINE" | "PIE",
-//     "color":     "GREEN" | "#22C55E" | …                  // optional
+//     "color":     "GREEN" | "#22C55E" | …            // optional
 //   }
 //
 // Both chartType and color are optional — omitting one preserves current value.
@@ -130,25 +140,95 @@ Future<void> _handleChangeChart(
   Map<String, dynamic> data,
   AgentContext ctx,
 ) async {
-  final target       = (data['target']    as String?)?.trim() ?? 'mainChart';
+  final explicit     = (data['target']    as String?)?.trim();
   final chartTypeRaw = data['chartType']  as String?;
   final colorRaw     = data['color']      as String?;
 
-  final chartType = ChartType.fromString(chartTypeRaw);
-  final color     = _parseAgentColor(colorRaw);
-
-  debugPrint('');
-  debugPrint('[DYNAMIC_CHART] changing $target → ${chartTypeRaw ?? '(unchanged)'}');
-  debugPrint('[DYNAMIC_CHART] resolved: $chartType  color: $color');
-
-  if (chartType == ChartType.none && chartTypeRaw != null) {
-    debugPrint('[DYNAMIC_CHART] ⚠ Unrecognised chartType "$chartTypeRaw" — keeping current');
+  if (ctx.screenContext.activeCharts.isEmpty) {
+    debugPrint('[DYNAMIC_CHART] no active chart available — ignored');
+    return;
   }
 
-  ctx.state.updateChart(
+  final resolvedId = _resolveChartTarget(explicit, ctx.screenContext);
+
+  if (!ctx.screenContext.activeCharts.contains(resolvedId)) {
+    debugPrint(
+      '[DYNAMIC_CHART] target "$resolvedId" not in activeCharts '
+      '${ctx.screenContext.activeCharts} — ignored',
+    );
+    return;
+  }
+
+  debugPrint('');
+  debugPrint('[DYNAMIC_CHART] changing '
+      '${explicit ?? "(no target)"} → resolved="$resolvedId" '
+      '| chartType=${chartTypeRaw ?? '(unchanged)'}');
+
+  if (ctx.dynamicChartState == null) {
+    debugPrint('[DYNAMIC_CHART] ⚠ DynamicChartState not available');
+    return;
+  }
+
+  final chartEngine = ctx.dynamicChartState!;
+  final chartType = ChartType.fromString(chartTypeRaw);
+
+  if (chartType == ChartType.none && chartTypeRaw != null) {
+    debugPrint('[DYNAMIC_CHART] ⚠ Unrecognised chartType "$chartTypeRaw" — '
+        'keeping current type');
+  }
+
+  final Color? resolvedColor =
+      colorRaw == null ? null : _parseChartColor(colorRaw, chartEngine, resolvedId);
+
+  chartEngine.changeChartType(
+    resolvedId,
     chartType: chartType != ChartType.none ? chartType : null,
-    color:     colorRaw != null ? color : null,
+    color:     resolvedColor,
   );
+}
+
+/// Maps legacy `mainChart` / omitted target onto [ScreenContext.activeCharts].
+///
+/// Preconditions: [ScreenContext.activeCharts] must not be empty — the
+/// [CHANGE_CHART] handler returns early when it is.
+String _resolveChartTarget(String? explicit, ScreenContext ctx) {
+  final raw = explicit?.trim();
+  if (raw != null &&
+      raw.isNotEmpty &&
+      raw.toLowerCase() != 'mainchart') {
+    return raw;
+  }
+  return ctx.activeCharts.first;
+}
+
+Color _parseChartColor(
+  String raw,
+  DynamicChartState engine,
+  String chartId,
+) {
+  final fallback = engine.chartColorFor(chartId);
+  switch (raw.toUpperCase().trim()) {
+    case 'GREEN':  return const Color(0xFF3DAA6D);
+    case 'RED':    return const Color(0xFFD95F5F);
+    case 'BLUE':   return const Color(0xFF2D7DD2);
+    case 'ORANGE': return const Color(0xFFE67E22);
+    case 'PURPLE': return const Color(0xFF7E57C2);
+    case 'YELLOW': return const Color(0xFFD4AC0D);
+    case 'CYAN':   return const Color(0xFF2D8EBF);
+    default:
+      if (raw.startsWith('#')) {
+        try {
+          final hex = raw.substring(1).replaceAll(' ', '');
+          if (hex.length == 6) {
+            return Color(int.parse('FF$hex', radix: 16));
+          }
+          if (hex.length == 8) return Color(int.parse(hex, radix: 16));
+        } catch (_) {
+          /* fall-through */
+        }
+      }
+      return fallback;
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -194,21 +274,3 @@ Future<void> _handleUpdateWidget(
   ctx.dynamicUiState!.updateWidget(target, properties);
 }
 
-// ══════════════════════════════════════════════════════════════════════════════
-// Color helper (used by CHANGE_CHART)
-// ══════════════════════════════════════════════════════════════════════════════
-
-/// Resolves a color name string to a [Color].
-/// Falls back to the app's default blue when unrecognised.
-Color _parseAgentColor(String? raw) {
-  switch (raw?.toUpperCase().trim()) {
-    case 'GREEN':  return const Color(0xFF3DAA6D);
-    case 'RED':    return const Color(0xFFD95F5F);
-    case 'BLUE':   return const Color(0xFF2D7DD2);
-    case 'ORANGE': return const Color(0xFFE67E22);
-    case 'PURPLE': return const Color(0xFF7E57C2);
-    case 'YELLOW': return const Color(0xFFD4AC0D);
-    case 'CYAN':   return const Color(0xFF2D8EBF);
-    default:       return const Color(0xFF2D7DD2);
-  }
-}

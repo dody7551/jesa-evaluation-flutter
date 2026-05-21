@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
+
 import 'audit_axes_screen.dart';
 import 'scan_site_screen.dart';
 import 'qr_scan_screen.dart';
@@ -6,7 +8,6 @@ import 'qr_scan_screen.dart';
 // ── Palette ────────────────────────────────────────────────────────────────────
 const _kPrimary    = Color(0xFF2D7DD2); // soft blue
 const _kAccent     = Color(0xFF26A9D0); // teal-blue
-const _kBlue       = Color(0xFF2D7DD2);
 const _kBg         = Color(0xFFF0F5FB); // very light blue-grey
 const _kTextDark   = Color(0xFF1A2B42);
 const _kTextMedium = Color(0xFF4A6080);
@@ -73,6 +74,7 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
   // ── Build ──────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Scaffold(
       backgroundColor: _kBg,
       body: SafeArea(
@@ -94,9 +96,9 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
                     ] else
                       const SizedBox(height: 8),
 
-                    const Text(
-                      'Choisissez\nun site',
-                      style: TextStyle(
+                    Text(
+                      loc.selectSiteHeadline,
+                      style: const TextStyle(
                         color: _kTextDark,
                         fontSize: 30,
                         fontWeight: FontWeight.w800,
@@ -106,7 +108,7 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Sélectionnez le site à évaluer',
+                      loc.selectSiteSubtitle,
                       style: TextStyle(
                         color: _kTextMedium.withAlpha(200),
                         fontSize: 14,
@@ -119,6 +121,7 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
                           children: [
                             Expanded(
                               child: _GpsDetectButton(
+                                label: loc.gpsAuto,
                                 onPressed: () => Navigator.push(
                                   context,
                                   MaterialPageRoute(
@@ -131,6 +134,7 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
                             const SizedBox(width: 12),
                             Expanded(
                               child: _QrScanButton(
+                                label: loc.scanQr,
                                 onPressed: () => Navigator.push(
                                   context,
                                   MaterialPageRoute(
@@ -162,7 +166,7 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Text(
-                        'ou choisissez manuellement',
+                        loc.selectSiteManualOr,
                         style: TextStyle(
                           color: _kTextMedium.withAlpha(180),
                           fontSize: 12,
@@ -199,6 +203,7 @@ class _SelectSiteScreenState extends State<SelectSiteScreen>
                       color:      color,
                       isSelected: _selected == name,
                       onTap:      () => _onTap(name),
+                      tapHint:    loc.selectSiteTapHint,
                     );
                   },
                 ),
@@ -254,6 +259,7 @@ class _SiteCard extends StatelessWidget {
   final Color     color;
   final bool      isSelected;
   final VoidCallback onTap;
+  final String    tapHint;
 
   const _SiteCard({
     required this.name,
@@ -261,6 +267,7 @@ class _SiteCard extends StatelessWidget {
     required this.color,
     required this.isSelected,
     required this.onTap,
+    required this.tapHint,
   });
 
   @override
@@ -344,7 +351,7 @@ class _SiteCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'Appuyer pour sélectionner',
+                        tapHint,
                         style: TextStyle(
                           fontSize: 12,
                           color: _kTextMedium.withAlpha(180),
@@ -387,7 +394,8 @@ class _SiteCard extends StatelessWidget {
 
 class _GpsDetectButton extends StatelessWidget {
   final VoidCallback onPressed;
-  const _GpsDetectButton({required this.onPressed});
+  final String label;
+  const _GpsDetectButton({required this.onPressed, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -411,14 +419,14 @@ class _GpsDetectButton extends StatelessWidget {
           onTap: onPressed,
           borderRadius: BorderRadius.circular(16),
           splashColor: Colors.white.withAlpha(30),
-          child: const Column(
+          child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.gps_fixed_rounded, color: Colors.white, size: 22),
-              SizedBox(height: 4),
+              const Icon(Icons.gps_fixed_rounded, color: Colors.white, size: 22),
+              const SizedBox(height: 4),
               Text(
-                'GPS Auto',
-                style: TextStyle(
+                label,
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
@@ -436,7 +444,8 @@ class _GpsDetectButton extends StatelessWidget {
 
 class _QrScanButton extends StatelessWidget {
   final VoidCallback onPressed;
-  const _QrScanButton({required this.onPressed});
+  final String label;
+  const _QrScanButton({required this.onPressed, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -460,15 +469,15 @@ class _QrScanButton extends StatelessWidget {
           onTap: onPressed,
           borderRadius: BorderRadius.circular(16),
           splashColor: Colors.white.withAlpha(30),
-          child: const Column(
+          child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.qr_code_scanner_rounded,
+              const Icon(Icons.qr_code_scanner_rounded,
                   color: Colors.white, size: 22),
-              SizedBox(height: 4),
+              const SizedBox(height: 4),
               Text(
-                'Scan QR',
-                style: TextStyle(
+                label,
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 13,
                   fontWeight: FontWeight.w700,

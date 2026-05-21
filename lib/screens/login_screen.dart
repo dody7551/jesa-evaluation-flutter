@@ -1,8 +1,13 @@
 import 'dart:math' as math;
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
-import 'audit_start_screen.dart';
+
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
+
 import '../services/biometrics_service.dart';
+import '../widgets/language_switcher_bar.dart';
+import 'audit_start_screen.dart';
 
 // ── Palette ────────────────────────────────────────────────────────────────────
 const _kPrimary = Color(0xFF2D7DD2); // soft medium blue
@@ -73,6 +78,10 @@ class _LoginScreenState extends State<LoginScreen>
     )..repeat();
 
     _masterCtrl.forward();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      debugPrint('[I18N] screen translated -> LoginScreen');
+    });
 
     // Vérifier si l'authentification biométrique est disponible
     _checkBiometrics();
@@ -231,6 +240,14 @@ class _LoginScreenState extends State<LoginScreen>
                     ),
 
                     const SizedBox(height: 24),
+
+                    // Langue (fr / en)
+                    FadeTransition(
+                      opacity: _cardAnim,
+                      child: const LanguageSwitcherBar(),
+                    ),
+
+                    const SizedBox(height: 20),
 
                     // Pied de page
                     FadeTransition(
@@ -474,6 +491,7 @@ class _HeadlineSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Column(
       children: [
         // Badge app name
@@ -497,9 +515,9 @@ class _HeadlineSection extends StatelessWidget {
 
         const SizedBox(height: 14),
 
-        const Text(
-          'Bienvenue',
-          style: TextStyle(
+        Text(
+          loc.loginWelcome,
+          style: const TextStyle(
             color: Color(0xFF1A2B42),
             fontSize: 38,
             fontWeight: FontWeight.w900,
@@ -511,7 +529,7 @@ class _HeadlineSection extends StatelessWidget {
         const SizedBox(height: 10),
 
         Text(
-          'Connectez-vous pour commencer\nl\'évaluation',
+          loc.loginSubtitle,
           style: TextStyle(
             color: const Color(0xFF1A2B42).withAlpha(160),
             fontSize: 15,
@@ -541,6 +559,7 @@ class _FormCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -582,9 +601,9 @@ class _FormCard extends StatelessWidget {
                       size: 18, color: Colors.white),
                 ),
                 const SizedBox(width: 12),
-                const Text(
-                  'Connexion',
-                  style: TextStyle(
+                Text(
+                  loc.loginCardTitle,
+                  style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,
                     color: Color(0xFF1A2B42),
@@ -596,7 +615,7 @@ class _FormCard extends StatelessWidget {
 
             const SizedBox(height: 8),
             Text(
-              'Entrez vos identifiants pour accéder',
+              loc.loginEnterCredentials,
               style: TextStyle(
                 color: const Color(0xFF1A2B42).withAlpha(130),
                 fontSize: 13,
@@ -640,11 +659,12 @@ class _UsernameFieldState extends State<_UsernameField> {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Nom d\'utilisateur',
+          loc.usernameLabel,
           style: TextStyle(
             color: const Color(0xFF1A2B42).withAlpha(180),
             fontSize: 13,
@@ -679,7 +699,7 @@ class _UsernameFieldState extends State<_UsernameField> {
                 fontWeight: FontWeight.w500,
               ),
               decoration: InputDecoration(
-                hintText: 'ex: jean.dupont',
+                hintText: loc.usernameHint,
                 hintStyle: TextStyle(color: const Color(0xFF1A2B42).withAlpha(90)),
                 prefixIcon: AnimatedContainer(
                   duration: const Duration(milliseconds: 250),
@@ -720,7 +740,7 @@ class _UsernameFieldState extends State<_UsernameField> {
               ),
               validator: (v) {
                 if (v == null || v.trim().isEmpty) {
-                  return 'Le nom d\'utilisateur est requis';
+                  return loc.loginUsernameRequired;
                 }
                 return null;
               },
@@ -810,9 +830,9 @@ class _LoginButtonState extends State<_LoginButton>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Text(
-                'Se connecter',
-                style: TextStyle(
+              Text(
+                AppLocalizations.of(context)!.loginSignIn,
+                style: const TextStyle(
                   color: Colors.white,
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
@@ -860,6 +880,7 @@ class _BioSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context)!;
     // Pendant la vérification initiale
     if (loading) {
       return Row(
@@ -875,7 +896,7 @@ class _BioSection extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Text(
-            'Vérification biométrique…',
+            loc.loginBiometricChecking,
             style: TextStyle(
               color:    const Color(0xFF1A2B42).withAlpha(130),
               fontSize: 13,
@@ -903,7 +924,7 @@ class _BioSection extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Text(
-                'ou',
+                loc.loginOr,
                 style: TextStyle(
                   color:    const Color(0xFF1A2B42).withAlpha(100),
                   fontSize: 13,
@@ -967,8 +988,8 @@ class _BioSection extends StatelessWidget {
 
                 Text(
                   running
-                      ? 'Authentification…'
-                      : 'Se connecter avec empreinte',
+                      ? loc.loginBiometricAuthenticating
+                      : loc.loginBiometricSignIn,
                   style: TextStyle(
                     color:      const Color(0xFF1A2B42).withAlpha(200),
                     fontSize:   14,

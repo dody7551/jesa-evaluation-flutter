@@ -1,0 +1,369 @@
+{
+  "@@locale": "en",
+  "appTitle": "AI Audit",
+  "@appTitle": {
+    "description": "Application title for window/task switcher"
+  },
+  "generateReport": "Generate AI Report",
+  "generateReportDisabled": "Answer questions first",
+  "finishAudit": "Finish Audit",
+  "finishAuditQuestions": "Finish audit (partial submission allowed)",
+  "axesAudit": "Audit axes",
+  "assistantIA": "AI Assistant",
+  "assistantSubtitle": "Control the UI in natural language",
+  "clearConversation": "Clear",
+  "summary": "Summary",
+  "strengths": "Strengths",
+  "weaknesses": "Weaknesses",
+  "recommendations": "Recommendations",
+  "conclusion": "Conclusion",
+  "aiReportTitle": "AI Report",
+  "aiReportCardSubtitle": "Generate an intelligent analysis of your audits",
+  "submitAuditDisabledHint": "Answer at least one question",
+  "languageFrench": "French",
+  "languageEnglish": "English",
+  "loginWelcome": "Welcome",
+  "@loginSubtitle": {
+    "description": "Login screen subtitle, two lines"
+  },
+  "loginSubtitle": "Sign in to start\nthe assessment",
+  "loginCardTitle": "Login",
+  "loginEnterCredentials": "Enter your credentials to continue",
+  "usernameLabel": "Username",
+  "usernameHint": "e.g. john.doe",
+  "loginUsernameRequired": "Username is required",
+  "loginOr": "or",
+  "loginSignIn": "Sign in",
+  "loginBiometricChecking": "Checking biometrics…",
+  "loginBiometricSignIn": "Sign in with fingerprint",
+  "loginBiometricAuthenticating": "Authenticating…",
+  "retry": "Retry",
+  "cancel": "Cancel",
+  "loading": "Loading…",
+  "continueLabel": "Continue",
+  "appBrandShort": "AI",
+  "greetingMorning": "Good morning",
+  "greetingAfternoon": "Good afternoon",
+  "greetingEvening": "Good evening",
+  "dashboardTitle": "Dashboard",
+  "dashboardSubtitle": "Overview of your evaluations",
+  "refreshTooltip": "Refresh",
+  "metricTotal": "Total",
+  "metricAverage": "Average",
+  "metricBest": "Best",
+  "metricDash": "—",
+  "scoreGlobalLabel": "Global score",
+  "chartScoreEvolution": "Score evolution",
+  "chartScorePerAxis": "Score per axis",
+  "evaluationsCountShort": "{count, plural, one{1 evaluation} other{{count} evaluations}}",
+  "@evaluationsCountShort": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "legendExcellentThreshold": "Excellent  ≥ 75%",
+  "legendMediumThreshold": "Basic  ≥ 50%",
+  "legendWeakThreshold": "Elementary  < 50%",
+  "detailPerAxis": "Detail by axis",
+  "axesCountLabel": "{count, plural, one{1 axis} other{{count} axes}}",
+  "@axesCountLabel": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "historyAuditsTitle": "Audit history",
+  "evaluationsCompletedSummary": "{count, plural, =0{No evaluations recorded} one{1 evaluation completed} other{{count} evaluations completed}}",
+  "@evaluationsCompletedSummary": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "emptyEvaluationsTitle": "No evaluations yet",
+  "emptyEvaluationsHint": "Complete your first evaluation\nto see your results here.",
+  "statusExcellent": "EXCELLENT",
+  "statusMedium": "BASIC",
+  "statusWeak": "ELEMENTARY",
+  "statusIncomplete": "INCOMPLETE",
+  "statusGood": "ADVANCED",
+  "selectSiteHeadline": "Choose\na site",
+  "selectSiteSubtitle": "Select the site to assess",
+  "selectSiteManualOr": "or choose manually",
+  "selectSiteTapHint": "Tap to select",
+  "gpsAuto": "GPS Auto",
+  "scanQr": "Scan QR",
+  "auditStartHeadline": "Start\nan audit",
+  "auditStartSubtitle": "Select your company and site\nbefore you begin.",
+  "fieldAuditorName": "Auditor name",
+  "fieldAuditorHint": "e.g. John Smith",
+  "fieldAuditorRequired": "Auditor name is required",
+  "fieldCompany": "Company",
+  "fieldSite": "Site",
+  "loadingCompanies": "Loading companies…",
+  "noCompanyAvailable": "No company available",
+  "hintSelectCompany": "Select a company",
+  "loadingSites": "Loading sites…",
+  "noSitesForCompany": "No site for this company",
+  "hintSelectSiteOptional": "Select a site (optional)",
+  "fieldEntity": "Entity",
+  "hintSelectEntity": "Select an entity",
+  "selectEntityRequired": "Please select an entity.",
+  "questionCommentHint": "Comment (optional)",
+  "questionPhotosLabel": "Photos",
+  "questionPhotosCamera": "Camera",
+  "questionPhotosGallery": "Gallery",
+  "questionPhotosNeedScore": "Choose a level for this question first to add photos.",
+  "buttonNewAudit": "New audit",
+  "buttonContinueAudit": "Continue an audit",
+  "restoringProgress": "Restoring progress…",
+  "globalProgressQuestions": "{answered} / {total} questions answered  •  {pct}%",
+  "@globalProgressQuestions": {
+    "placeholders": {
+      "answered": {"type": "int"},
+      "total": {"type": "int"},
+      "pct": {"type": "int"}
+    }
+  },
+  "axesStaleWarning": "Axes not refreshed — showing last known version.",
+  "loadAxesErrorTitle": "Unable to load axes",
+  "axesAuditedCaption": "{count, plural, one{1 audited axis} other{{count} audited axes}}",
+  "@axesAuditedCaption": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "noAxesFromServer": "No axes received from the server.",
+  "axisStatusCompleted": "Completed",
+  "axisStatusInProgress": "In progress",
+  "axisStatusNotStarted": "Not started",
+  "axisProgressLine": "{answered} / {total} questions  •  {pct}%",
+  "@axisProgressLine": {
+    "placeholders": {
+      "answered": {"type": "int"},
+      "total": {"type": "int"},
+      "pct": {"type": "int"}
+    }
+  },
+  "questionsRemainingCount": "{count, plural, one{{count} question remaining} other{{count} questions remaining}}",
+  "@questionsRemainingCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "inProgressChip": "In progress",
+  "relativeTimeJustNow": "just now",
+  "relativeTimeMinutes": "{minutes} min ago",
+  "@relativeTimeMinutes": {
+    "placeholders": {
+      "minutes": {"type": "int"}
+    }
+  },
+  "quizLevelElementary": "Elementary",
+  "quizLevelBasic": "Basic",
+  "quizLevelAdvanced": "Advanced",
+  "quizLevelExcellent": "Excellent",
+  "ratingPoor": "Elementary",
+  "ratingFair": "Basic",
+  "ratingGood": "Advanced",
+  "ratingExcellent": "Excellent",
+  "auditSavedSnack": "Audit saved",
+  "submitErrorTitle": "Send error",
+  "saveButtonDefault": "Save",
+  "finishAuditDefault": "Finish audit",
+  "completionRateLabel": "Completion rate",
+  "questionsAnsweredOf": "{answered} / {total} questions",
+  "@questionsAnsweredOf": {
+    "placeholders": {
+      "answered": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "agentFeedbackUnknown": "Action \"{action}\" not recognized.",
+  "@agentFeedbackUnknown": {
+    "placeholders": {
+      "action": {"type": "String"}
+    }
+  },
+  "agentFeedbackUpdateWidget": "Widget \"{target}\" updated ({props}).",
+  "@agentFeedbackUpdateWidget": {
+    "placeholders": {
+      "target": {"type": "String"},
+      "props": {"type": "String"}
+    }
+  },
+  "agentFeedbackChangeChart": "Chart changed: {type}{colorPart}.",
+  "@agentFeedbackChangeChart": {
+    "placeholders": {
+      "type": {"type": "String"},
+      "colorPart": {"type": "String"}
+    }
+  },
+  "agentFeedbackExecuted": "Action \"{action}\" executed.",
+  "@agentFeedbackExecuted": {
+    "placeholders": {
+      "action": {"type": "String"}
+    }
+  },
+  "resultEvaluationTitle": "Evaluation results",
+  "resultAxisNumber": "Axis {index}",
+  "@resultAxisNumber": {
+    "placeholders": {
+      "index": {"type": "int"}
+    }
+  },
+  "resultScoreGlobal": "Global score",
+  "resultStatAvgShort": "Avg. score",
+  "resultStatLevel": "Level",
+  "resultStatPoints": "Points earned",
+  "resultStatGlobalScore": "Global score",
+  "resultStatCompleted": "Completed",
+  "resultGaugeAxisScore": "Axis score",
+  "resultGaugeCompletion": "Completion rate",
+  "resultByAxis": "Results by axis",
+  "resultGlobalSummary": "Global results",
+  "resultBackHome": "Back to home",
+  "resultViewHistory": "View history",
+  "resultCompletionSectionTitle": "Audit completion",
+  "resultCompletionAnsweredLine": "{answered} / {total} questions answered",
+  "@resultCompletionAnsweredLine": {
+    "placeholders": {
+      "answered": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "resultCompletionPercentLine": "{pct}% completed",
+  "@resultCompletionPercentLine": {
+    "placeholders": {
+      "pct": {"type": "int"}
+    }
+  },
+  "resultCompletionDetailsUnknown": "Detailed counts unavailable — showing overall completion rate.",
+  "distributionLevels": "Level distribution",
+  "scoreObtainedVsPotential": "Score obtained vs potential",
+  "scoreReached": "Score reached",
+  "potentialRemaining": "Potential\nremaining",
+  "rawScore": "Raw score",
+  "pointsAbbr": "pts",
+  "radarProfileByAxis": "Radar profile by axis",
+  "radarMinThreeThemesHint": "At least 3 themes are required to display the radar profile.",
+  "axisRadarTapHint": "Tap a point on the radar to see the diagnostic.",
+  "axisRadarFallbackMessage": "This axis does not have enough categories to show a detailed radar.",
+  "axisRadarFallbackWeakHeading": "Priority — weak or missing answers",
+  "axisRadarFallbackNoWeak": "No weak or missing answers on this axis. Open the questionnaire to review or adjust any response.",
+  "axisRadarFallbackEmptyAxis": "No questions were loaded for this axis yet. Open the questionnaire to load and answer them.",
+  "axisDiagnosticTitle": "Diagnostic",
+  "axisDiagnosticSelectPrompt": "Select a category on the radar to see related questions.",
+  "axisDiagnosticNoQuestions": "No questions are associated with this category.",
+  "axisAnswerLabel": "Answer: {level} ({label})",
+  "@axisAnswerLabel": {
+    "placeholders": {
+      "level": {"type": "int"},
+      "label": {"type": "String"}
+    }
+  },
+  "axisAnswerNotRecorded": "Not answered",
+  "axisOpenInQuestionnaire": "Open in questionnaire",
+  "axisDetailRadarLoading": "Loading category radar…",
+  "axisDetailNoThemeData": "No category breakdown is available for this axis.",
+  "globalProgressAnswersOnly": "{count} answers recorded",
+  "@globalProgressAnswersOnly": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "axisProgressNoAxisTotal": "{answered} responses on this axis",
+  "@axisProgressNoAxisTotal": {
+    "placeholders": {
+      "answered": {"type": "int"}
+    }
+  },
+  "pieUnavailableZeros": "All percentages zero — pie chart unavailable.",
+  "scoreWord": "score",
+  "na": "N/A",
+  "aiSectionEmpty": "No content available for this section.",
+  "aiHeroTitle": "Smart analysis",
+  "aiHeroSubtitle": "Generate a full report based\non your audit data.",
+  "aiEmptyReport": "The generated report contains\nno data.",
+  "chartTypeRadar": "Radar",
+  "chartTypeBar": "Bars",
+  "chartTypeLine": "Line",
+  "chartTypePie": "Pie",
+  "historyFilterAll": "All",
+  "historyFilterInProgress": "In progress",
+  "historyFilterCompleted": "Completed",
+  "historyStatusExcellent": "Excellent",
+  "historyStatusMedium": "Basic",
+  "historyStatusWeak": "Elementary",
+  "dateEmDash": "—",
+  "resumeAuditTitle": "Audit in progress",
+  "resumeAuditPrompt": "You have an audit in progress. Continue?",
+  "resumeRestart": "Start over",
+  "answersSavedCount": "{count, plural, one{{count} answer saved} other{{count} answers saved}}",
+  "@answersSavedCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "relativeTimeHours": "{hours} h ago",
+  "@relativeTimeHours": {
+    "placeholders": {
+      "hours": {"type": "int"}
+    }
+  },
+  "relativeTimeDays": "{days} d ago",
+  "@relativeTimeDays": {
+    "placeholders": {
+      "days": {"type": "int"}
+    }
+  },
+  "errorPrefix": "Error: ",
+  "questionsAnsweredThisAxis": "{answered} / {total} questions (this axis)",
+  "@questionsAnsweredThisAxis": {
+    "placeholders": {
+      "answered": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "averageScoreAbbrev": "Avg. {value}",
+  "@averageScoreAbbrev": {
+    "placeholders": {
+      "value": {"type": "String"}
+    }
+  },
+  "aiGenerationError": "Generation error",
+  "historyDetailScore": "Score",
+  "historyDetailCompletion": "Completion",
+  "resultSummaryRadarAxesLegendTitle": "Audit axes",
+  "actionPlanSectionTitle": "Action plan",
+  "actionPlanAddAction": "Add action",
+  "actionPlanHighMaturityHint": "This axis already shows a strong maturity level. Few corrective actions are needed.",
+  "actionPlanEmptyState": "No actions yet. Add a recommendation to track follow-up.",
+  "actionPlanRecommendation": "Recommendation",
+  "actionPlanRecommendationHint": "Describe the recommended action…",
+  "actionPlanResponsible": "Owner",
+  "actionPlanResponsibleHint": "e.g. Maintenance manager",
+  "actionPlanDeadline": "Due date",
+  "actionPlanSelectDate": "Select a date",
+  "actionPlanProgress": "Progress",
+  "actionPlanProgressPercent": "{percent}%",
+  "@actionPlanProgressPercent": {
+    "placeholders": {
+      "percent": {"type": "int"}
+    }
+  },
+  "actionPlanEdit": "Edit",
+  "actionPlanSave": "Save",
+  "actionPlanRemove": "Delete",
+  "actionPlanDeleteConfirmTitle": "Delete this action?",
+  "actionPlanDeleteConfirmBody": "This action will be removed from the local plan. This cannot be undone.",
+  "actionPlanSaved": "Changes saved.",
+  "historyDeleteAuditTitle": "Delete this audit?",
+  "historyDeleteAuditMessage": "This audit will be removed from your history.",
+  "historyDeleteAuditConfirm": "Delete",
+  "historyDeleteAuditFinalTitle": "Final confirmation",
+  "historyDeleteAuditFinalMessage": "This action cannot be undone. Do you really want to permanently delete this audit?",
+  "historyDeleteAuditFinalBack": "Back",
+  "historyDeleteAuditFinalConfirm": "Yes, delete",
+  "historyAuditDeletedSuccess": "Audit deleted successfully",
+  "historyEmptySavedTitle": "No saved audits",
+  "historyEmptySavedHint": "Start an audit to see it here."
+}

@@ -13,6 +13,8 @@ class EvaluationResponse {
   final int?    id;
   final String  username;
   final String  siteName;
+  /// Optional mine / entity label from backend (audit continuation).
+  final String? entityName;
   final double? score;
   final double? completionRate;
 
@@ -23,6 +25,7 @@ class EvaluationResponse {
     this.id,
     required this.username,
     required this.siteName,
+    this.entityName,
     required this.answers,
     this.score,
     this.completionRate,
@@ -34,6 +37,7 @@ class EvaluationResponse {
     int?    id;
     String  username       = '';
     String  siteName       = '';
+    String? entityName;
     double? score;
     double? completionRate;
     dynamic rawAnswersSource; // List or Map — resolved below
@@ -45,6 +49,8 @@ class EvaluationResponse {
       id             = (json['id'] as num?)?.toInt();
       username       = (json['username']       as String?) ?? '';
       siteName       = (json['siteName']       as String?) ?? '';
+      entityName     = (json['entityName'] as String?) ??
+          (json['entity'] as String?);
       score          = (json['score']          as num?)?.toDouble();
       completionRate = (json['completionRate'] as num?)?.toDouble();
 
@@ -73,6 +79,7 @@ class EvaluationResponse {
       id:             id,
       username:       username,
       siteName:       siteName,
+      entityName:     entityName,
       answers:        answersMap,
       score:          score,
       completionRate: completionRate,
@@ -112,6 +119,7 @@ class EvaluationResponse {
   @override
   String toString() =>
       'EvaluationResponse(id=$id, username=$username, siteName=$siteName, '
+      'entityName=$entityName, '
       'answers=${answers.length} réponse(s), score=$score, '
       'completionRate=$completionRate)';
 }

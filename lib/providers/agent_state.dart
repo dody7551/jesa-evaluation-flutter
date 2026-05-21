@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+
 import '../models/agent_action.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -50,35 +51,17 @@ enum ChartType {
 // AgentState  (ChangeNotifier)
 // ══════════════════════════════════════════════════════════════════════════════
 
-/// Reactive state managed by the agent action executor.
+/// Reactive misc state managed by the agent (optional bookkeeping).
 ///
-/// Consumers subscribe via [AgentScope.of(context)] and are rebuilt
-/// whenever a new action changes the UI state.
+/// Actual chart visuals are driven by [DynamicChartState].
 class AgentState extends ChangeNotifier {
-  // ── Chart state ───────────────────────────────────────────────────────────
-  ChartType _chartType  = ChartType.none;
-  Color     _chartColor = const Color(0xFF2D7DD2);
-
   // ── Last action / error ───────────────────────────────────────────────────
   AgentAction? _lastAction;
   String?      _lastError;
 
   // ── Getters ───────────────────────────────────────────────────────────────
-  ChartType    get chartType  => _chartType;
-  Color        get chartColor => _chartColor;
   AgentAction? get lastAction => _lastAction;
   String?      get lastError  => _lastError;
-
-  bool get hasChart => _chartType != ChartType.none;
-
-  // ── Mutations (called by action handlers) ─────────────────────────────────
-
-  /// Update chart type and/or color. Null values are left unchanged.
-  void updateChart({ChartType? chartType, Color? color}) {
-    if (chartType != null) _chartType  = chartType;
-    if (color     != null) _chartColor = color;
-    notifyListeners();
-  }
 
   /// Store the last successfully received action.
   void setLastAction(AgentAction action) {
@@ -93,10 +76,8 @@ class AgentState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Reset all agent-driven UI state to defaults.
+  /// Reset metadata.
   void reset() {
-    _chartType  = ChartType.none;
-    _chartColor = const Color(0xFF2D7DD2);
     _lastAction = null;
     _lastError  = null;
     notifyListeners();
@@ -108,17 +89,6 @@ class AgentState extends ChangeNotifier {
 // ══════════════════════════════════════════════════════════════════════════════
 
 /// Provides [AgentState] to all descendants via [InheritedNotifier].
-///
-/// Any widget that calls [AgentScope.of(context)] is automatically rebuilt
-/// whenever [AgentState] fires [notifyListeners].
-///
-/// Usage:
-/// ```dart
-/// AgentScope(
-///   notifier: _agentState,
-///   child: ...,
-/// )
-/// ```
 class AgentScope extends InheritedNotifier<AgentState> {
   const AgentScope({
     super.key,
@@ -127,7 +97,6 @@ class AgentScope extends InheritedNotifier<AgentState> {
   }) : super(notifier: notifier);
 
   /// Returns [AgentState] and subscribes the caller to future updates.
-  /// Throws if no [AgentScope] is found in the tree.
   static AgentState of(BuildContext context) {
     final scope =
         context.dependOnInheritedWidgetOfExactType<AgentScope>();
@@ -136,8 +105,6 @@ class AgentScope extends InheritedNotifier<AgentState> {
     return scope!.notifier!;
   }
 
-  /// Returns [AgentState] without subscribing, or null if absent.
-  /// Use in callbacks / imperative code where rebuilds are not needed.
   static AgentState? maybeOf(BuildContext context) {
     return (context
             .getElementForInheritedWidgetOfExactType<AgentScope>()

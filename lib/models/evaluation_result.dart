@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'axe_result.dart';
+import '../utils/score_engine.dart';
 
 /// Full evaluation result returned by POST /audit/evaluation.
 ///
@@ -37,11 +39,17 @@ class EvaluationResult {
                   ?? (json['score']       as num?)?.toDouble()
                   ?? 0.0;
 
-    // Accept "percentage" or "scorePercentage"; fall back to rawScore×25
-    // only when rawScore is already a 0–4 average (old format).
-    final pct = (json['percentage'] as num?)?.toDouble()
-             ?? (json['scorePercentage'] as num?)?.toDouble()
-             ?? rawScore * 25.0;
+    final jsonPct = (json['percentage'] as num?)?.toDouble()
+        ?? (json['scorePercentage'] as num?)?.toDouble();
+    // 1–4 average → industrial %; optional JSON % used only if score is not 0–4.
+    final pct = displayPercentFromEvaluationScore(rawScore, jsonPct);
+
+    if (kDebugMode) {
+      debugPrint(
+        '[SCORE_DEBUG] EvaluationResult.fromJson rawScore=$rawScore '
+        'jsonPct=$jsonPct parsedPercentage=$pct',
+      );
+    }
 
     // Accept various list field names used by different backend versions.
     final rawAxes =

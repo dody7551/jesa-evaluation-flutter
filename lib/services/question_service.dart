@@ -6,12 +6,66 @@ import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import '../models/ai_report.dart';
 import '../models/audit_axe.dart';
+import '../models/company_site_entry.dart';
 import '../models/evaluation_response.dart';
 import '../models/evaluation.dart';
 import '../models/evaluation_result.dart';
+import '../models/grouped_questions_load_result.dart';
 import '../models/history_item.dart';
 import '../models/theme_score.dart';
 import '../models/user.dart';
+
+/// Parses audit-wide total from grouped-questions JSON object root.
+int? parseGroupedRootTotalQuestions(Map<String, dynamic> map) {
+  final v = map['totalQuestions'] ??
+      map['auditTotalQuestions'] ??
+      map['auditTotalQuestionCount'] ??
+      map['total_question_count'] ??
+      map['totalQuestionCount'];
+  if (v is num) {
+    final n = v.round();
+    return n > 0 ? n : null;
+  }
+  if (v is String) {
+    final n = int.tryParse(v.trim());
+    if (n != null && n > 0) return n;
+  }
+  return null;
+}
+
+/// Root total from metadata, else sum of [AuditAxe.declaredQuestionCount] if all axes declare it.
+int? mergeAuditTotalQuestions(List<AuditAxe> axes, int? rootTotal) {
+  if (rootTotal != null && rootTotal > 0) {
+    if (kDebugMode) {
+      debugPrint(
+        '[QuestionService] auditTotalQuestions from grouped root metadata: $rootTotal',
+      );
+    }
+    return rootTotal;
+  }
+  if (axes.isEmpty) return null;
+  var sum = 0;
+  for (final a in axes) {
+    final c = a.declaredQuestionCount;
+    if (c == null) {
+      if (kDebugMode) {
+        debugPrint(
+          '[QuestionService] auditTotalQuestions: cannot sum — missing '
+          'declaredQuestionCount on axis "${a.nom}" (and no root total).',
+        );
+      }
+      return null;
+    }
+    sum += c;
+  }
+  if (sum <= 0) return null;
+  if (kDebugMode) {
+    debugPrint(
+      '[QuestionService] auditTotalQuestions from per-axis metadata sum: $sum',
+    );
+  }
+  return sum;
+}
 
 /// Traduit toute exception réseau en message lisible par l'utilisateur.
 String friendlyError(Object e) {
@@ -302,7 +356,7 @@ class QuestionService {
     }
   }
 
-  Future<List<AuditAxe>> fetchGroupedQuestions() async {
+  Future<GroupedQuestionsLoadResult> fetchGroupedQuestions() async {
     debugPrint(
       '[QuestionService] ════════════════════════════════════════════',
     );
@@ -367,10 +421,15 @@ class QuestionService {
       debugPrint('[QuestionService] JSON decoded successfully');
       debugPrint('[QuestionService] JSON root type: ${decoded.runtimeType}');
 
-      // Le backend peut renvoyer un tableau ou un objet {"axes":[...]}
+      int? rootTotal;
+      // Le backend peut renvoyer un tableau ou un objet {"axes":[...], "totalQuestions": N}
       final List<dynamic> jsonList = decoded is List
           ? decoded
-          : (decoded['axes'] ?? decoded['data'] ?? []) as List<dynamic>;
+          : () {
+              final m = decoded as Map<String, dynamic>;
+              rootTotal = parseGroupedRootTotalQuestions(m);
+              return (m['axes'] ?? m['data'] ?? []) as List<dynamic>;
+            }();
 
       debugPrint('[QuestionService] Items count: ${jsonList.length}');
 
@@ -380,7 +439,9 @@ class QuestionService {
           final axe = AuditAxe.fromJson(json as Map<String, dynamic>);
           axes.add(axe);
           debugPrint(
-            '[QuestionService] ✓ Parsed axe: ${axe.nom} (${axe.questions.length} questions)',
+            '[QuestionService] ✓ Parsed axe: ${axe.nom} '
+            '(${axe.questions.length} questions in payload; '
+            'declaredCount=${axe.declaredQuestionCount})',
           );
         } catch (e) {
           debugPrint('[QuestionService] ⚠️ Error parsing axe: $json');
@@ -388,14 +449,20 @@ class QuestionService {
         }
       }
 
+      final auditTotal = mergeAuditTotalQuestions(axes, rootTotal);
+
       debugPrint(
-        '[QuestionService] ✓ fetchGroupedQuestions: ${axes.length} axe(s) parsed',
+        '[QuestionService] ✓ fetchGroupedQuestions: ${axes.length} axe(s) parsed; '
+        'auditTotalQuestions=$auditTotal',
       );
       debugPrint('[QuestionService] fetchGroupedQuestions COMPLETED');
       debugPrint(
         '[QuestionService] ════════════════════════════════════════════',
       );
-      return axes;
+      return GroupedQuestionsLoadResult(
+        axes: axes,
+        auditTotalQuestions: auditTotal,
+      );
     } catch (e, stack) {
       debugPrint('❌ JSON PARSE ERROR fetchGroupedQuestions: $e');
       debugPrint('STACK: $stack');
@@ -632,18 +699,25 @@ class QuestionService {
     required String site,
     required Map<int, int> answers,
     int? auditId,
+    String? entity,
   }) async {
-    final body = jsonEncode({
+    final payload = <String, dynamic>{
       if (auditId != null) 'auditId': auditId,
       'username': username,
-      'site':     site,
-      'answers':  answers.entries
+      'site': site,
+      'answers': answers.entries
           .map((e) => {'questionId': e.key, 'score': e.value})
           .toList(),
-    });
+    };
+    if (entity != null && entity.isNotEmpty) {
+      payload['entity'] = entity;
+    }
+
+    final body = jsonEncode(payload);
 
     debugPrint('[QuestionService] submitEvaluation → $username / $site '
-               '(${answers.length} answers)');
+        '(${answers.length} answers)'
+        '${(entity != null && entity.isNotEmpty) ? ' entity=$entity' : ''}');
 
     try {
       final response = await http
@@ -774,7 +848,11 @@ class QuestionService {
         debugPrint(
           '[QuestionService] fetchQuestionsByAxe → ${questions.length} question(s) (list mode)',
         );
-        return AuditAxe(nom: axeName, questions: questions);
+        return AuditAxe(
+          nom: axeName,
+          questions: questions,
+          declaredQuestionCount: questions.isEmpty ? null : questions.length,
+        );
       }
 
       // ── Case 2 : the endpoint returns an AuditAxe-shaped object ─────────
@@ -947,10 +1025,15 @@ class QuestionService {
       }
 
       final data = jsonDecode(resp.body);
-      if (data is Map<String, dynamic>) {
-        return AiReport.fromJson(data);
+      if (data is! Map) {
+        throw Exception('Format de réponse inattendu');
       }
-      throw Exception('Format de réponse inattendu');
+      final root = Map<String, dynamic>.fromEntries(
+        data.entries.map(
+          (e) => MapEntry(e.key.toString(), e.value),
+        ),
+      );
+      return AiReport.fromJson(root);
     } catch (e) {
       debugPrint('[QuestionService] fetchAiReport ERROR: $e');
       if (e is Exception && e.toString().contains('Serveur')) rethrow;
@@ -977,8 +1060,8 @@ class QuestionService {
     }
   }
 
-  /// GET /api/companies/{company}/sites → List<String>
-  Future<List<String>> getSites(String company) async {
+  /// GET /api/companies/{company}/sites — list of [CompanySiteEntry].
+  Future<List<CompanySiteEntry>> getSites(String company) async {
     final uri = Uri.parse(
       '$_host/api/companies/${Uri.encodeComponent(company)}/sites',
     );
@@ -987,7 +1070,10 @@ class QuestionService {
       final resp = await http.get(uri).timeout(_timeout);
       if (resp.statusCode == 200) {
         final list = jsonDecode(resp.body) as List<dynamic>;
-        return list.map((e) => e.toString()).toList();
+        return list
+            .map(CompanySiteEntry.fromJson)
+            .where((e) => e.site.isNotEmpty)
+            .toList();
       }
       throw Exception('Erreur serveur ${resp.statusCode}');
     } catch (e) {
@@ -1023,6 +1109,26 @@ class QuestionService {
   /// Retourne l'évaluation complète (avec ses réponses) pour continuer un audit.
   /// La réponse est le même JSON qu'un [AuditEvaluation] Spring Boot, dont on
   /// extrait [EvaluationResponse.answers] (Map<int, int>) pour pré-remplir l'UI.
+  /// DELETE /api/audit/{id}
+  ///
+  /// Best-effort removal on the backend. Returns `true` when the audit is
+  /// gone (200/204/404). Failures are logged and return `false` so local
+  /// cleanup can still proceed offline.
+  Future<bool> deleteAudit(int id) async {
+    final uri = Uri.parse('$_host/api/audit/$id');
+    debugPrint('[QuestionService] deleteAudit($id) → $uri');
+    try {
+      final resp = await http.delete(uri).timeout(_timeout);
+      debugPrint('[QuestionService] deleteAudit status : ${resp.statusCode}');
+      return resp.statusCode == 200 ||
+          resp.statusCode == 204 ||
+          resp.statusCode == 404;
+    } catch (e) {
+      debugPrint('[QuestionService] deleteAudit ERROR: $e');
+      return false;
+    }
+  }
+
   Future<EvaluationResponse> getAuditById(int id) async {
     final uri = Uri.parse('$_host/api/audit/$id');
     debugPrint('[QuestionService] getAuditById($id) → $uri');

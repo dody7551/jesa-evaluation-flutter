@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../models/axe_result.dart';
+import '../utils/score_engine.dart';
+import '../widgets/industrial_thermometer_widget.dart';
 
 // ─── Colour palette ────────────────────────────────────────────────────────────
 const _kPrimary    = Color(0xFF2D7DD2);
@@ -96,17 +98,17 @@ class AxisDetailScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 20),
 
-                // ── Score gauge ────────────────────────────────────────
-                _AxeGauge(
-                  pct:      axe.percentage,
-                  color:    sColor,
-                  axeIndex: axeIndex,
+                // ── Industrial thermometer ────────────────────────
+                IndustrialThermometerWidget(
+                  scorePercent: axe.percentage.clamp(0.0, 100.0),
+                  vertical:     true,
+                  height:       240,
+                  animated:     true,
+                  english:
+                      Localizations.localeOf(context).languageCode == 'en',
+                  caption: 'Axe ${axeIndex + 1}',
                 ),
                 const SizedBox(height: 20),
-
-                // ── Status badge ───────────────────────────────────────
-                _StatusBadge(status: axe.status, color: sColor),
-                const SizedBox(height: 24),
 
                 // ── Stats row ──────────────────────────────────────────
                 _GlassCard(
@@ -114,7 +116,7 @@ class AxisDetailScreen extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
                       _StatBox(
-                        value:    '${(axe.percentage / 25).toStringAsFixed(2)} / 4',
+                        value:    formatAverageLevelOutOf4(axe.score),
                         subtitle: 'Score moy.',
                         color:    sColor,
                       ),
@@ -145,8 +147,6 @@ class AxisDetailScreen extends StatelessWidget {
                   const SizedBox(height: 12),
                 ],
 
-                // ── Donut (score obtained vs remaining) ────────────────
-                _AxeDonutCard(axe: axe, color: sColor),
                 const SizedBox(height: 28),
 
                 // ── Back button ────────────────────────────────────────
@@ -175,130 +175,6 @@ class AxisDetailScreen extends StatelessWidget {
         ),
     );
   }
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
-// _AxeGauge — animated arc gauge for this axe's percentage
-// ══════════════════════════════════════════════════════════════════════════════
-
-class _AxeGauge extends StatelessWidget {
-  final double pct;
-  final Color  color;
-  final int    axeIndex;
-
-  const _AxeGauge({
-    required this.pct,
-    required this.color,
-    required this.axeIndex,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 200,
-      height: 200,
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0.0, end: (pct / 100).clamp(0.0, 1.0)),
-        duration: const Duration(milliseconds: 1200),
-        curve: Curves.easeOutCubic,
-        builder: (_, ratio, __) => CustomPaint(
-          painter: _ArcGaugePainter(ratio: ratio, color: color),
-          child: Center(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0.0, end: pct),
-              duration: const Duration(milliseconds: 1200),
-              curve: Curves.easeOutCubic,
-              builder: (_, v, __) => Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '${v.round()}%',
-                    style: TextStyle(
-                      fontSize:     42,
-                      fontWeight:   FontWeight.w800,
-                      color:        color,
-                      height:       1.0,
-                      letterSpacing: -1,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Axe ${axeIndex + 1}',
-                    style: const TextStyle(
-                      fontSize:   11,
-                      color:      _kTextMedium,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ArcGaugePainter extends CustomPainter {
-  final double ratio;
-  final Color  color;
-
-  const _ArcGaugePainter({required this.ratio, required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke     = 16.0;
-    const startAngle = -math.pi * 1.25;
-    const sweep      = math.pi * 1.5;
-
-    final cx     = size.width  / 2;
-    final cy     = size.height / 2;
-    final radius = size.width  / 2 - stroke / 2;
-    final rect   = Rect.fromCircle(center: Offset(cx, cy), radius: radius);
-
-    // Track
-    canvas.drawArc(
-      rect, startAngle, sweep, false,
-      Paint()
-        ..color       = const Color(0xFFE0EEF8)
-        ..strokeWidth = stroke
-        ..style       = PaintingStyle.stroke
-        ..strokeCap   = StrokeCap.round,
-    );
-
-    if (ratio <= 0) return;
-
-    // Fill
-    canvas.drawArc(
-      rect, startAngle, sweep * ratio, false,
-      Paint()
-        ..shader = SweepGradient(
-          startAngle: startAngle,
-          endAngle:   startAngle + sweep * ratio,
-          colors:     [color.withAlpha(160), color],
-        ).createShader(rect)
-        ..strokeWidth = stroke
-        ..style       = PaintingStyle.stroke
-        ..strokeCap   = StrokeCap.round,
-    );
-
-    // Leading dot
-    final tipAngle = startAngle + sweep * ratio;
-    final tipX     = cx + radius * math.cos(tipAngle);
-    final tipY     = cy + radius * math.sin(tipAngle);
-    canvas.drawCircle(
-      Offset(tipX, tipY), stroke / 2 + 2,
-      Paint()
-        ..color      = color.withAlpha(130)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
-    canvas.drawCircle(Offset(tipX, tipY), stroke / 2, Paint()..color = color);
-  }
-
-  @override
-  bool shouldRepaint(_ArcGaugePainter old) =>
-      old.ratio != ratio || old.color != color;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -520,262 +396,8 @@ class _HighlightRadarPainter extends CustomPainter {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// _AxeDonutCard — score obtained vs remaining potential
-// ══════════════════════════════════════════════════════════════════════════════
-
-class _AxeDonutCard extends StatelessWidget {
-  final AxeResult axe;
-  final Color     color;
-
-  const _AxeDonutCard({required this.axe, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final pct       = axe.percentage.clamp(0.0, 100.0);
-    final remaining = 100.0 - pct;
-
-    return _GlassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const _SectionLabel(
-            icon:  Icons.donut_large_rounded,
-            label: 'Score obtenu vs potentiel',
-          ),
-          const SizedBox(height: 20),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              // ── Donut ─────────────────────────────────────────────────
-              SizedBox(
-                width: 160, height: 160,
-                child: TweenAnimationBuilder<double>(
-                  tween: Tween(begin: 0.0, end: 1.0),
-                  duration: const Duration(milliseconds: 1200),
-                  curve: Curves.easeOutCubic,
-                  builder: (_, t, __) => CustomPaint(
-                    painter: _AxeDonutPainter(
-                      pct:   pct,
-                      color: color,
-                      animT: t,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 20),
-              // ── Legend ────────────────────────────────────────────────
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _LegendRow(
-                      color: color,
-                      label: 'Score atteint',
-                      value: '${pct.toStringAsFixed(1)}%',
-                    ),
-                    const SizedBox(height: 14),
-                    _LegendRow(
-                      color: const Color(0xFFD0E3F5),
-                      label: 'Potentiel\nrestant',
-                      value: '${remaining.toStringAsFixed(1)}%',
-                    ),
-                    if (axe.maxScore > 0) ...[
-                      const SizedBox(height: 16),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color:        const Color(0xFFF0F5FB),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFD0E3F5)),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text(
-                              'Score brut',
-                              style: TextStyle(
-                                color:    _kTextMedium,
-                                fontSize: 11,
-                              ),
-                            ),
-                            Text(
-                              '${axe.score.toStringAsFixed(0)} / ${axe.maxScore.toStringAsFixed(0)} pts',
-                              style: TextStyle(
-                                color:      color,
-                                fontSize:   11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AxeDonutPainter extends CustomPainter {
-  final double pct;
-  final Color  color;
-  final double animT;
-
-  const _AxeDonutPainter({
-    required this.pct,
-    required this.color,
-    required this.animT,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cx     = size.width  / 2;
-    final cy     = size.height / 2;
-    final center = Offset(cx, cy);
-    const stroke = 28.0;
-    final radius = size.width / 2 - stroke / 2 - 2;
-    final rect   = Rect.fromCircle(center: center, radius: radius);
-
-    // Background ring
-    canvas.drawCircle(
-      center, radius,
-      Paint()
-        ..color       = const Color(0xFFE0EEF8)
-        ..style       = PaintingStyle.stroke
-        ..strokeWidth = stroke,
-    );
-
-    // Achieved arc
-    const startAngle = -math.pi / 2;
-    final sweep      = 2 * math.pi * (pct / 100) * animT;
-
-    if (sweep > 0.01) {
-      // Glow
-      canvas.drawArc(
-        rect, startAngle, sweep, false,
-        Paint()
-          ..color       = color.withAlpha(60)
-          ..style       = PaintingStyle.stroke
-          ..strokeWidth = stroke + 8
-          ..maskFilter  = const MaskFilter.blur(BlurStyle.normal, 10),
-      );
-      // Main arc with gradient
-      canvas.drawArc(
-        rect, startAngle, sweep, false,
-        Paint()
-          ..shader = SweepGradient(
-            startAngle: startAngle,
-            endAngle:   startAngle + sweep,
-            colors:     [color.withAlpha(180), color],
-          ).createShader(rect)
-          ..style       = PaintingStyle.stroke
-          ..strokeWidth = stroke
-          ..strokeCap   = StrokeCap.round,
-      );
-    }
-
-    // Center: percentage + "score"
-    final pctTp = TextPainter(
-      text: TextSpan(
-        text: '${pct.round()}%',
-        style: TextStyle(
-          color:        color,
-          fontSize:     28,
-          fontWeight:   FontWeight.w800,
-          height:       1.0,
-          letterSpacing: -0.5,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-      textAlign:     TextAlign.center,
-    )..layout();
-
-    final subTp = TextPainter(
-      text: TextSpan(
-        text: 'score',
-        style: const TextStyle(
-          color:      _kTextMedium,
-          fontSize:   10,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-      textAlign:     TextAlign.center,
-    )..layout();
-
-    const gap    = 3.0;
-    final totalH = pctTp.height + gap + subTp.height;
-    pctTp.paint(canvas, Offset(cx - pctTp.width / 2, cy - totalH / 2));
-    subTp.paint(
-      canvas,
-      Offset(cx - subTp.width / 2, cy - totalH / 2 + pctTp.height + gap),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_AxeDonutPainter old) =>
-      old.animT != animT || old.pct != pct || old.color != color;
-}
-
-// ══════════════════════════════════════════════════════════════════════════════
 // Shared UI micro-widgets  (same design as result_screen.dart)
 // ══════════════════════════════════════════════════════════════════════════════
-
-class _LegendRow extends StatelessWidget {
-  final Color  color;
-  final String label;
-  final String value;
-
-  const _LegendRow({
-    required this.color,
-    required this.label,
-    required this.value,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Container(
-          width: 11, height: 11,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color,
-            boxShadow: [BoxShadow(color: color.withAlpha(100), blurRadius: 6)],
-          ),
-        ),
-        const SizedBox(width: 10),
-          Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(
-              color:      _kTextMedium,
-              fontSize:   12,
-              fontWeight: FontWeight.w500,
-              height:     1.3,
-            ),
-          ),
-        ),
-        Text(
-          value,
-          style: const TextStyle(
-            color:      _kTextDark,
-            fontSize:   14,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ],
-    );
-  }
-}
 
 class _GlassCard extends StatelessWidget {
   final Widget child;
@@ -836,44 +458,6 @@ class _SectionLabel extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _StatusBadge extends StatelessWidget {
-  final String status;
-  final Color  color;
-
-  const _StatusBadge({required this.status, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-      decoration: BoxDecoration(
-        color:        color.withAlpha(30),
-        border:       Border.all(color: color.withAlpha(120), width: 1.5),
-        borderRadius: BorderRadius.circular(30),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 10, height: 10,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            status.toUpperCase(),
-            style: TextStyle(
-              color:        color,
-              fontWeight:   FontWeight.w800,
-              fontSize:     14,
-              letterSpacing: 1.5,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

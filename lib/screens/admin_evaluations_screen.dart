@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/question_service.dart';
+import '../utils/score_engine.dart';
 
 class AdminEvaluationsScreen extends StatefulWidget {
   const AdminEvaluationsScreen({super.key});
@@ -323,11 +324,9 @@ class _EvalTile extends StatelessWidget {
     return Colors.red;
   }
 
-  String _level(double pct) {
-    if (pct >= 90) return 'Excellent';
-    if (pct >= 75) return 'Bon';
-    if (pct >= 50) return 'Moyen';
-    return 'Critique';
+  String _level(BuildContext context, double pct) {
+    final en = Localizations.localeOf(context).languageCode == 'en';
+    return industrialMaturityLabelFromPercent(pct, english: en);
   }
 
   @override
@@ -422,7 +421,7 @@ class _EvalTile extends StatelessWidget {
                 ),
               ),
               Text(
-                _level(pct),
+                _level(context, pct),
                 style: TextStyle(fontSize: 10, color: color),
               ),
             ],

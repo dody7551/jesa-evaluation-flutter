@@ -1,10 +1,18 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:evaluation_app_flutter/l10n/app_localizations.dart';
 import '../agent/screen_context.dart';
 import '../agent/screen_context_mixin.dart';
 import '../models/audit_axe.dart';
+import '../models/question_answer.dart';
 import '../providers/dynamic_ui_state.dart';
+import '../services/audit_photo_storage.dart';
 import '../services/audit_progress_service.dart';
 import '../services/question_service.dart';
+import '../utils/score_engine.dart';
 import 'result_screen.dart';
 
 // ── Palette ────────────────────────────────────────────────────────────────────
@@ -14,30 +22,52 @@ const _kTextDark   = Color(0xFF1A2B42);
 const _kTextMedium = Color(0xFF4A6080);
 const _kCardBorder = Color(0xFFD0E3F5);
 
-// Niveau → (label, couleur, valeur)
-const _kLevels = [
-  (label: 'Élémentaire', color: Color(0xFFD95F5F), value: 1),
-  (label: 'Basique',     color: Color(0xFFE67E22), value: 2),
-  (label: 'Avancé',      color: Color(0xFF3DAA6D), value: 3),
-  (label: 'Excellent',   color: Color(0xFF2D7DD2), value: 4),
+const _kLevelColors = <Color>[
+  Color(0xFFD95F5F),
+  Color(0xFFE67E22),
+  Color(0xFF3DAA6D),
+  Color(0xFF2D7DD2),
 ];
+
+List<({String label, Color color, int value})> _levelsMeta(AppLocalizations loc) => [
+      (label: loc.quizLevelElementary, color: _kLevelColors[0], value: 1),
+      (label: loc.quizLevelBasic, color: _kLevelColors[1], value: 2),
+      (label: loc.quizLevelAdvanced, color: _kLevelColors[2], value: 3),
+      (label: loc.quizLevelExcellent, color: _kLevelColors[3], value: 4),
+    ];
 
 class AuditQuestionsScreen extends StatefulWidget {
   final AuditAxe       axe;
   final String         siteName;
+  final String?        entityName;
   final String?        username;
   /// Référence partagée avec AuditAxesScreen — mutations directement visibles
-  final Map<int, int>  globalAnswers;
+  final Map<int, QuestionAnswer>  globalAnswers;
   /// Non-null en mode "continuer un audit" — transmis au backend lors de la sauvegarde.
   final int?           auditId;
+
+  /// Total questions in the audit from GET /audit/questions/grouped metadata only.
+  /// Null if the backend omitted totals (result screen falls back to generic completion copy).
+  final int? auditTotalQuestionCount;
+
+  /// Liste des axes chargés (même réf. que [AuditAxesScreen]) — sert à recalculer le % industriel
+  /// par axe pour l’écran résultat sans interpolation JSON.
+  final List<AuditAxe>? allAuditAxesForIndustrialRecompute;
+
+  /// When set, scrolls this question into view after the first frame (e.g. from axis radar drill-down).
+  final int? initialScrollQuestionId;
 
   const AuditQuestionsScreen({
     super.key,
     required this.axe,
     required this.siteName,
+    this.entityName,
     this.username,
     required this.globalAnswers,
     this.auditId,
+    this.auditTotalQuestionCount,
+    this.allAuditAxesForIndustrialRecompute,
+    this.initialScrollQuestionId,
   });
 
   @override
@@ -48,8 +78,14 @@ class AuditQuestionsScreen extends StatefulWidget {
 class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
     with ScreenContextMixin {
   final _service     = QuestionService();
+  final _imagePicker = ImagePicker();
   bool _isSubmitting = false;
   bool _isSaving     = false;
+
+  final Map<int, GlobalKey> _questionTileKeys = {};
+
+  /// Texte saisi avant qu’un score ne soit choisi (non persisté tant qu’il n’y a pas de score).
+  final Map<int, String> _draftComments = {};
 
   // ── Métriques pour l'axe courant ──────────────────────────────────────────
   int get _totalCount    => widget.axe.questions.length;
@@ -61,14 +97,14 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
   double get _completionRate =>
       _totalCount == 0 ? 0.0 : _answeredCount / _totalCount;
 
-  double get _averageScore {
+  double get _averageIndustrialPercent {
     final answered = widget.axe.questions
         .where((q) => widget.globalAnswers.containsKey(q.id))
         .toList();
-    if (answered.isEmpty) return 0.0;
-    final sum =
-        answered.fold(0, (s, q) => s + widget.globalAnswers[q.id]!);
-    return sum / answered.length;
+    if (answered.isEmpty) return 0;
+    return averageIndustrialPercentFromLevels(
+      answered.map((q) => widget.globalAnswers[q.id]!.score),
+    );
   }
 
   // Toujours autorisé à soumettre dès qu'il y a au moins une réponse
@@ -135,21 +171,162 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
     debugPrint('User: ${widget.username ?? 'anonymous'}');
     debugPrint('Site: ${widget.siteName}');
     registerContext(); // initial registration via ScreenContextMixin
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_hydrateDraftsFromDisk());
+    });
+    final focusId = widget.initialScrollQuestionId;
+    if (focusId != null) {
+      _scheduleScrollQuestionIntoView(focusId);
+    }
   }
 
-  // ── Sélection d'un niveau ──────────────────────────────────────────────────
-  // Mutation directe de la Map partagée avec le parent
-  void _selectLevel(int questionId, int level) {
-    setState(() => widget.globalAnswers[questionId] = level);
-    // Persist locally after every answer (fire-and-forget)
+  void _scheduleScrollQuestionIntoView(int questionId, [int attempt = 0]) {
+    if (!mounted || attempt > 24) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final key = _questionTileKeys.putIfAbsent(questionId, GlobalKey.new);
+      final ctx = key.currentContext;
+      if (ctx != null && ctx.mounted) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.12,
+          duration: const Duration(milliseconds: 420),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _scheduleScrollQuestionIntoView(questionId, attempt + 1);
+      }
+    });
+  }
+
+  Future<void> _hydrateDraftsFromDisk() async {
+    final p = await AuditProgressService.load();
+    if (!mounted || p == null) return;
+    if (p.username != (widget.username ?? '') ||
+        p.site != widget.siteName ||
+        (p.entity ?? '') != (widget.entityName ?? '')) {
+      return;
+    }
+    if (p.pendingComments.isEmpty) return;
+    setState(() => _draftComments.addAll(p.pendingComments));
+  }
+
+  void _persistProgress() {
+    if (widget.globalAnswers.isEmpty && _draftComments.isEmpty) return;
     AuditProgressService.save(
-      username: widget.username ?? '',
-      site:     widget.siteName,
-      answers:  widget.globalAnswers,
+      username:         widget.username ?? '',
+      site:             widget.siteName,
+      entity:           widget.entityName,
+      answers:          widget.globalAnswers,
+      pendingComments:  Map<int, String>.from(_draftComments),
     );
   }
 
-  // ── Soumission ─────────────────────────────────────────────────────────────
+  void _selectLevel(int questionId, int level, String commentDraft) {
+    final fromDraft = _draftComments[questionId];
+    final merged = commentDraft.trim().isNotEmpty
+        ? commentDraft.trim()
+        : (fromDraft?.trim().isNotEmpty == true
+            ? fromDraft!.trim()
+            : (widget.globalAnswers[questionId]?.comment ?? ''));
+    final prev = widget.globalAnswers[questionId];
+    setState(() {
+      _draftComments.remove(questionId);
+      widget.globalAnswers[questionId] = QuestionAnswer(
+        score: level,
+        comment: merged,
+        photoPaths: List<String>.from(prev?.photoPaths ?? const []),
+      );
+    });
+    _persistProgress();
+  }
+
+  void _onCommentChanged(int questionId, String text) {
+    final a = widget.globalAnswers[questionId];
+    if (a != null) {
+      setState(() {
+        _draftComments.remove(questionId);
+        widget.globalAnswers[questionId] = QuestionAnswer(
+          score: a.score,
+          comment: text,
+          photoPaths: List<String>.from(a.photoPaths),
+        );
+      });
+    } else {
+      setState(() {
+        if (text.isEmpty) {
+          _draftComments.remove(questionId);
+        } else {
+          _draftComments[questionId] = text;
+        }
+      });
+    }
+    _persistProgress();
+  }
+
+  Future<void> _pickPhotoForQuestion(int questionId, ImageSource source) async {
+    final a = widget.globalAnswers[questionId];
+    if (a == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context)!.questionPhotosNeedScore),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    try {
+      final x = await _imagePicker.pickImage(
+        source: source,
+        imageQuality: 82,
+      );
+      if (x == null || !mounted) return;
+
+      final path = await AuditPhotoStorage.persistPickedFile(x, questionId);
+      if (path == null || !mounted) return;
+
+      setState(() {
+        widget.globalAnswers[questionId] = QuestionAnswer(
+          score: a.score,
+          comment: a.comment,
+          photoPaths: [...a.photoPaths, path],
+        );
+      });
+      _persistProgress();
+    } catch (e) {
+      debugPrint('[AuditQuestionsScreen] _pickPhotoForQuestion: $e');
+      if (!mounted) return;
+      final loc = AppLocalizations.of(context)!;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${loc.errorPrefix}${e.toString().replaceFirst("Exception: ", "")}',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _removePhotoAt(int questionId, int index) async {
+    final a = widget.globalAnswers[questionId];
+    if (a == null || index < 0 || index >= a.photoPaths.length) return;
+    final path = a.photoPaths[index];
+    await AuditPhotoStorage.deleteFileIfExists(path);
+    if (!mounted) return;
+    setState(() {
+      final next = List<String>.from(a.photoPaths)..removeAt(index);
+      widget.globalAnswers[questionId] = QuestionAnswer(
+        score: a.score,
+        comment: a.comment,
+        photoPaths: next,
+      );
+    });
+    _persistProgress();
+  }
+
   Future<void> _submit() async {
     if (!_canSubmit) return;
 
@@ -166,10 +343,34 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
       final result = await _service.submitEvaluation(
         username: username,
         site:     widget.siteName,
-        answers:  widget.globalAnswers,
+        entity:   widget.entityName,
+        answers:  QuestionAnswer.toScoreMap(widget.globalAnswers),
         auditId:  widget.auditId,
       );
 
+      final submissionLevels =
+          widget.globalAnswers.values.map((a) => a.score).toList();
+      Map<String, double>? axisIndustrial;
+      if (widget.allAuditAxesForIndustrialRecompute != null) {
+        axisIndustrial = {};
+        for (final ax in widget.allAuditAxesForIndustrialRecompute!) {
+          final lv = <int>[];
+          for (final q in ax.questions) {
+            final ans = widget.globalAnswers[q.id];
+            if (ans != null) lv.add(ans.score);
+          }
+          if (lv.isNotEmpty) {
+            axisIndustrial[ax.nom] = averageIndustrialPercentFromLevels(lv);
+          }
+        }
+        if (axisIndustrial.isEmpty) axisIndustrial = null;
+      }
+
+      for (final a in widget.globalAnswers.values) {
+        for (final p in a.photoPaths) {
+          await AuditPhotoStorage.deleteFileIfExists(p);
+        }
+      }
       // Audit done — wipe the local draft
       await AuditProgressService.clear();
 
@@ -177,7 +378,15 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
       // Replace this screen with the result screen so the back button
       // from ResultScreen returns to AuditAxesScreen, not here.
       await Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => ResultScreen(result: result)),
+        MaterialPageRoute(
+          builder: (_) => ResultScreen(
+            result: result,
+            completionTotalQuestions: widget.auditTotalQuestionCount,
+            completionAnsweredCount: widget.globalAnswers.length,
+            submissionAnswerLevels: submissionLevels,
+            submissionAxisIndustrialPercentByAxeName: axisIndustrial,
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -199,19 +408,21 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
       await _service.submitEvaluation(
         username: username,
         site:     widget.siteName,
-        answers:  widget.globalAnswers,
+        entity:   widget.entityName,
+        answers:  QuestionAnswer.toScoreMap(widget.globalAnswers),
         auditId:  widget.auditId,
       );
       if (!mounted) return;
+      final loc = AppLocalizations.of(context)!;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Row(
+          content: Row(
             children: [
-              Icon(Icons.check_circle_rounded,
+              const Icon(Icons.check_circle_rounded,
                   color: Colors.white, size: 18),
-              SizedBox(width: 8),
-              Text('Audit sauvegardé',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(width: 8),
+              Text(loc.auditSavedSnack,
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
             ],
           ),
           backgroundColor: const Color(0xFF3DAA6D),
@@ -224,10 +435,11 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
       );
     } catch (e) {
       if (!mounted) return;
+      final loc = AppLocalizations.of(context)!;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Erreur : ${e.toString().replaceFirst("Exception: ", "")}',
+            '${loc.errorPrefix}${e.toString().replaceFirst("Exception: ", "")}',
           ),
           backgroundColor: const Color(0xFFD95F5F),
           behavior: SnackBarBehavior.floating,
@@ -242,18 +454,19 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
   }
 
   void _showError(String message) {
+    final loc = AppLocalizations.of(context)!;
     showDialog<void>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20)),
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.wifi_off_rounded, color: Color(0xFFD95F5F)),
-            SizedBox(width: 8),
-            Text('Erreur d\'envoi',
-                style: TextStyle(color: _kTextDark, fontSize: 17)),
+            const Icon(Icons.wifi_off_rounded, color: Color(0xFFD95F5F)),
+            const SizedBox(width: 8),
+            Text(loc.submitErrorTitle,
+                style: const TextStyle(color: _kTextDark, fontSize: 17)),
           ],
         ),
         content: Text(
@@ -265,19 +478,19 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Annuler',
-                style: TextStyle(color: _kTextMedium)),
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(loc.cancel,
+                style: const TextStyle(color: _kTextMedium)),
           ),
           FilledButton.icon(
             style: FilledButton.styleFrom(
                 backgroundColor: _kPrimary),
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(ctx);
               _submit();
             },
             icon: const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('Réessayer'),
+            label: Text(loc.retry),
           ),
         ],
       ),
@@ -299,18 +512,34 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
               child: ListView.separated(
                 padding:
                     const EdgeInsets.fromLTRB(16, 12, 16, 110),
+                cacheExtent: widget.initialScrollQuestionId != null ? 4000 : 800,
                 itemCount: axe.questions.length,
                 separatorBuilder: (_, __) =>
                     const SizedBox(height: 14),
                 itemBuilder: (context, index) {
                   final q = axe.questions[index];
-                  return _QuestionCard(
+                  final tileKey =
+                      _questionTileKeys.putIfAbsent(q.id, GlobalKey.new);
+                  return KeyedSubtree(
+                    key: tileKey,
+                    child: _QuestionCard(
                     question:      q,
                     index:         index,
-                    // Lecture depuis globalAnswers partagé
-                    selectedLevel: widget.globalAnswers[q.id],
-                    onLevelSelect: (level) =>
-                        _selectLevel(q.id, level),
+                    selectedLevel: widget.globalAnswers[q.id]?.score,
+                    comment: widget.globalAnswers[q.id]?.comment ??
+                        _draftComments[q.id] ??
+                        '',
+                    photoPaths:
+                        widget.globalAnswers[q.id]?.photoPaths ?? const [],
+                    onLevelSelect: (level, draft) =>
+                        _selectLevel(q.id, level, draft),
+                    onCommentChanged: (t) => _onCommentChanged(q.id, t),
+                    onPickCamera: () =>
+                        _pickPhotoForQuestion(q.id, ImageSource.camera),
+                    onPickGallery: () =>
+                        _pickPhotoForQuestion(q.id, ImageSource.gallery),
+                    onRemovePhoto: (i) => _removePhotoAt(q.id, i),
+                  ),
                   );
                 },
               ),
@@ -405,6 +634,7 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
   // ── Bandeau de progression de l'axe ───────────────────────────────────────
 
   Widget _buildProgressBanner() {
+    final loc = AppLocalizations.of(context)!;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
       decoration: BoxDecoration(
@@ -419,7 +649,7 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '$_answeredCount / $_totalCount questions (cet axe)',
+                loc.questionsAnsweredThisAxis(_answeredCount, _totalCount),
                 style: const TextStyle(
                     color: _kTextMedium,
                     fontSize: 12,
@@ -434,7 +664,8 @@ class _AuditQuestionsScreenState extends State<AuditQuestionsScreen>
                         color: const Color(0xFFE67E22).withAlpha(200)),
                     const SizedBox(width: 3),
                     Text(
-                      'Moy. ${_averageScore.toStringAsFixed(1)}',
+                      loc.averageScoreAbbrev(
+                          '${_averageIndustrialPercent.round()}%'),
                       style: const TextStyle(
                           color: Color(0xFFE67E22),
                           fontSize: 11,
@@ -599,8 +830,9 @@ class _SaveButton extends StatelessWidget {
     final fg = UiPropertyParser.parseColor(
         saveProps['textColor'], fgFallback);
 
+    final loc = AppLocalizations.of(context)!;
     final label =
-        UiPropertyParser.parseText(saveProps['text'], 'Sauvegarder');
+        UiPropertyParser.parseText(saveProps['text'], loc.saveButtonDefault);
 
     return Transform.scale(
       scale: scale,
@@ -706,8 +938,9 @@ class _SubmitButton extends StatelessWidget {
       active ? Colors.white : _kTextMedium,
     );
 
-    const activeLabel   = 'Terminer l\'audit (partiel possible)';
-    const inactiveLabel = 'Répondre à au moins une question';
+    final l10n = AppLocalizations.of(context)!;
+    final activeLabel = l10n.finishAuditQuestions;
+    final inactiveLabel = l10n.submitAuditDisabledHint;
     final label = UiPropertyParser.parseText(
       submitProps['text'],
       active ? activeLabel : inactiveLabel,
@@ -806,23 +1039,61 @@ class _SubmitButton extends StatelessWidget {
 
 // ── Carte de question ──────────────────────────────────────────────────────────
 
-class _QuestionCard extends StatelessWidget {
+class _QuestionCard extends StatefulWidget {
   final AuditQuestion            question;
   final int                      index;
   final int?                     selectedLevel;
-  final void Function(int level) onLevelSelect;
+  final String                   comment;
+  final List<String>             photoPaths;
+  final void Function(int level, String commentDraft) onLevelSelect;
+  final void Function(String text) onCommentChanged;
+  final VoidCallback             onPickCamera;
+  final VoidCallback             onPickGallery;
+  final void Function(int index) onRemovePhoto;
 
   const _QuestionCard({
     required this.question,
     required this.index,
     required this.selectedLevel,
+    required this.comment,
+    required this.photoPaths,
     required this.onLevelSelect,
+    required this.onCommentChanged,
+    required this.onPickCamera,
+    required this.onPickGallery,
+    required this.onRemovePhoto,
   });
 
-  Color _levelColor(int level) {
-    final match = _kLevels.where((l) => l.value == level);
-    return match.isNotEmpty ? match.first.color : _kTextDark;
+  @override
+  State<_QuestionCard> createState() => _QuestionCardState();
+}
+
+class _QuestionCardState extends State<_QuestionCard> {
+  late final TextEditingController _commentCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _commentCtrl = TextEditingController(text: widget.comment);
   }
+
+  @override
+  void didUpdateWidget(covariant _QuestionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.comment != oldWidget.comment &&
+        widget.comment != _commentCtrl.text) {
+      _commentCtrl.text = widget.comment;
+    }
+  }
+
+  @override
+  void dispose() {
+    _commentCtrl.dispose();
+    super.dispose();
+  }
+
+  Color _colorForValue(int level) =>
+      (level >= 1 && level <= 4) ? _kLevelColors[level - 1] : _kTextDark;
 
   /// Returns the description text for a level at [index] (0 = Élémentaire … 3 = Excellent).
   static String _levelDescription(AuditQuestion q, int index) {
@@ -837,6 +1108,9 @@ class _QuestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final question = widget.question;
+    final index = widget.index;
+    final selectedLevel = widget.selectedLevel;
     final dynamicUi = DynamicUiScope.of(context);
     final qProps    = dynamicUi.getWidgetState('questionCard');
     final lvProps   = dynamicUi.getWidgetState('levelButtons');
@@ -860,6 +1134,8 @@ class _QuestionCard extends StatelessWidget {
     );
 
     final isAnswered = selectedLevel != null;
+    final loc = AppLocalizations.of(context)!;
+    final levels = _levelsMeta(loc);
 
     final levelRow = lvVis
         ? Transform.scale(
@@ -876,9 +1152,11 @@ class _QuestionCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(lvRadius),
                     )
                   : null,
-              child: Row(
-                children: List.generate(_kLevels.length, (i) {
-                  final lvl         = _kLevels[i];
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: List.generate(levels.length, (i) {
+                  final lvl         = levels[i];
                   final isSelected  = selectedLevel == lvl.value;
                   final description = _levelDescription(question, i);
                   return Expanded(
@@ -890,11 +1168,15 @@ class _QuestionCard extends StatelessWidget {
                         value:       lvl.value,
                         isSelected:  isSelected,
                         description: description,
-                        onTap:       () => onLevelSelect(lvl.value),
+                        onTap: () => widget.onLevelSelect(
+                              lvl.value,
+                              _commentCtrl.text,
+                            ),
                       ),
                     ),
                   );
                 }),
+                ),
               ),
             ),
           )
@@ -911,7 +1193,7 @@ class _QuestionCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(cardRadius),
           border: Border.all(
             color: isAnswered
-                ? _levelColor(selectedLevel!).withAlpha(80)
+                ? _colorForValue(selectedLevel).withAlpha(80)
                 : _kCardBorder,
             width: isAnswered ? 1.5 : 1,
           ),
@@ -936,11 +1218,11 @@ class _QuestionCard extends StatelessWidget {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: isAnswered
-                          ? _levelColor(selectedLevel!).withAlpha(30)
+                          ? _colorForValue(selectedLevel).withAlpha(30)
                           : _kPrimary.withAlpha(20),
                       border: Border.all(
                         color: isAnswered
-                            ? _levelColor(selectedLevel!).withAlpha(100)
+                            ? _colorForValue(selectedLevel).withAlpha(100)
                             : _kPrimary.withAlpha(60),
                       ),
                     ),
@@ -951,7 +1233,7 @@ class _QuestionCard extends StatelessWidget {
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: isAnswered
-                              ? _levelColor(selectedLevel!)
+                              ? _colorForValue(selectedLevel)
                               : _kPrimary,
                         ),
                       ),
@@ -1002,17 +1284,169 @@ class _QuestionCard extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(left: 8),
                       child: Icon(Icons.check_circle_rounded,
-                          color: _levelColor(selectedLevel!),
+                          color: _colorForValue(selectedLevel),
                           size: 20),
                     ),
                 ],
               ),
               const SizedBox(height: 14),
               levelRow,
+              const SizedBox(height: 12),
+              TextField(
+                controller: _commentCtrl,
+                onChanged: widget.onCommentChanged,
+                maxLines: 3,
+                minLines: 1,
+                style: const TextStyle(
+                  color: _kTextDark,
+                  fontSize: 13,
+                  height: 1.35,
+                ),
+                decoration: InputDecoration(
+                  hintText: loc.questionCommentHint,
+                  hintStyle: TextStyle(
+                    color: _kTextMedium.withAlpha(160),
+                    fontSize: 13,
+                  ),
+                  filled: true,
+                  fillColor: const Color(0xFFF8FAFD),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: _kCardBorder),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: _kCardBorder),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide:
+                        const BorderSide(color: _kPrimary, width: 1.2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                loc.questionPhotosLabel,
+                style: TextStyle(
+                  color:    _kTextMedium,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: widget.onPickCamera,
+                      icon: const Icon(Icons.photo_camera_rounded, size: 18),
+                      label: Text(loc.questionPhotosCamera,
+                          style: const TextStyle(fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _kPrimary,
+                        side: const BorderSide(color: _kCardBorder),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: widget.onPickGallery,
+                      icon: const Icon(Icons.photo_library_rounded, size: 18),
+                      label: Text(loc.questionPhotosGallery,
+                          style: const TextStyle(fontSize: 12)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _kPrimary,
+                        side: const BorderSide(color: _kCardBorder),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (widget.photoPaths.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 76,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: widget.photoPaths.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, i) {
+                      return _PhotoThumbnail(
+                        path:     widget.photoPaths[i],
+                        onRemove: () => widget.onRemovePhoto(i),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Miniature fichier local + suppression.
+class _PhotoThumbnail extends StatelessWidget {
+  final String       path;
+  final VoidCallback onRemove;
+
+  const _PhotoThumbnail({
+    required this.path,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            width: 76,
+            height: 76,
+            child: Image.file(
+              File(path),
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => ColoredBox(
+                color: Colors.grey.shade300,
+                child: Icon(
+                  Icons.broken_image_outlined,
+                  color: Colors.grey.shade600,
+                  size: 28,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top:  -4,
+          right: -4,
+          child: Material(
+            color: Colors.white,
+            elevation: 1,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onRemove,
+              child: const Padding(
+                padding: EdgeInsets.all(3),
+                child: Icon(Icons.close_rounded, size: 15),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1273,54 +1707,50 @@ class _LevelButton extends StatelessWidget {
               : null,
           borderRadius: BorderRadius.circular(12),
           splashColor:  color.withAlpha(30),
-          child: Stack(
-            children: [
-              // ── Contenu principal ──────────────────────────
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 10, 4, 10),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Valeur numérique
-                    Text(
-                      '$value',
-                      style: TextStyle(
-                        color:      isSelected ? color : _kTextMedium,
-                        fontWeight: FontWeight.w800,
-                        fontSize:   16,
-                      ),
+          child: SizedBox.expand(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$value',
+                    style: TextStyle(
+                      color:      isSelected ? color : _kTextMedium,
+                      fontWeight: FontWeight.w800,
+                      fontSize:   16,
                     ),
-                    const SizedBox(height: 3),
-                    // Label du niveau
-                    Text(
-                      label,
-                      style: TextStyle(
-                        color:      isSelected ? color : _kTextMedium,
-                        fontSize:   10,
-                        fontWeight: isSelected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        height: 1.2,
-                      ),
-                      textAlign: TextAlign.center,
-                      maxLines:  2,
-                      overflow:  TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color:      isSelected ? color : _kTextMedium,
+                      fontSize:   10,
+                      fontWeight: isSelected
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      height: 1.15,
                     ),
-                    // Indicateur "long-press pour détails"
-                    if (_hasDesc) ...[
-                      const SizedBox(height: 4),
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size:  10,
-                        color: isSelected
-                            ? color.withAlpha(180)
-                            : _kTextMedium.withAlpha(100),
-                      ),
-                    ],
+                    textAlign: TextAlign.center,
+                    maxLines:  2,
+                    overflow:  TextOverflow.ellipsis,
+                  ),
+                  if (_hasDesc) ...[
+                    const SizedBox(height: 6),
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size:  10,
+                      color: isSelected
+                          ? color.withAlpha(180)
+                          : _kTextMedium.withAlpha(100),
+                    ),
                   ],
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

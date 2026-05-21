@@ -4,5 +4,5 @@
 /// Both [QuestionService] and [AgentService] must use this value.
 abstract final class AppConfig {
   /// Base URL of the Spring Boot backend.
-  static const String backendUrl = 'http://192.168.11.129:8080';
+  static const String backendUrl = 'http://192.168.11.147:8080';
 }
